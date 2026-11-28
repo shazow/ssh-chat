@@ -357,7 +357,7 @@ func TestCommandsAndPrivateMessages(t *testing.T) {
 
 	// Too much input is refused, as over SSH.
 	long := strings.Repeat("x", maxInputLength+1)
-	if _, e := ada.call("message", map[string]any{"body": map[string]any{"text": long}}); e == nil || e.Code != apron.CodeTooLarge {
+	if _, e := ada.call("message", map[string]any{"body": map[string]any{"text": long}}); !errors.Is(e, apron.ErrTooLarge) {
 		t.Fatalf("long line: %v", e)
 	}
 
@@ -415,7 +415,7 @@ func TestOpsAndPolicy(t *testing.T) {
 	op.say("/kick ada")
 	op.expect("ada was kicked by op")
 	f, err := ada.c.Expect(within(t), func(f aprontest.Frame) bool { return f.Error != nil && f.ID == "" && f.Method == "" })
-	if err != nil || f.Error.Code != apron.CodeDenied {
+	if err != nil || !errors.Is(f.Error, apron.ErrDenied) {
 		t.Fatalf("no error frame before the kick closed the connection: %v %v", f.Error, err)
 	}
 	if _, err := ada.c.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, apron.ErrClosed) {
@@ -424,7 +424,7 @@ func TestOpsAndPolicy(t *testing.T) {
 
 	// Banned by address: a new Apron client from it is refused.
 	c.auth.BanAddr(&net.TCPAddr{IP: net.ParseIP("127.0.0.1")}, time.Minute)
-	if err := c.dial().auth("ada"); apron.CodeOf(err) != apron.CodeDenied {
+	if err := c.dial().auth("ada"); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("banned client signed in: %v", err)
 	}
 }
@@ -432,7 +432,7 @@ func TestOpsAndPolicy(t *testing.T) {
 func TestAllowlistKeepsApronOut(t *testing.T) {
 	c := newChat(t)
 	c.auth.SetAllowlistMode(true)
-	if err := c.dial().auth("ada"); apron.CodeOf(err) != apron.CodeDenied {
+	if err := c.dial().auth("ada"); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("allowlist: %v", err)
 	}
 }
@@ -512,7 +512,7 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	bob := c.ssh("bob", nil)
 	bob.expect("bob joined")
 	bobUser := membership(ada, "bob", true)
-	if _, e := ada.call("room_leave", map[string]any{"room_id": DefaultRoom, "user_id": bobUser["user_id"]}); e == nil || e.Code != apron.CodeDenied {
+	if _, e := ada.call("room_leave", map[string]any{"room_id": DefaultRoom, "user_id": bobUser["user_id"]}); !errors.Is(e, apron.ErrDenied) {
 		t.Fatalf("a non-op removed someone: %v", e)
 	}
 	time.Sleep(3 * time.Second) // ssh-chat lets an SSH user say three lines in three seconds.
@@ -527,14 +527,14 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 		"room_set":   {"title": "another"},
 		"room_leave": {"room_id": DefaultRoom},
 	} {
-		if _, e := ada.call(method, p); e == nil || e.Code != apron.CodeDenied {
+		if _, e := ada.call(method, p); !errors.Is(e, apron.ErrDenied) {
 			t.Errorf("%s: %v", method, e)
 		}
 	}
-	if _, e := ada.call("room_set", map[string]any{"private": true}); e == nil || e.Code != apron.CodeUnsupported {
+	if _, e := ada.call("room_set", map[string]any{"private": true}); !errors.Is(e, apron.ErrUnsupported) {
 		t.Errorf("private room_set: %v", e)
 	}
-	if _, e := ada.call("room_join", map[string]any{"room_id": "elsewhere"}); e == nil || e.Code != apron.CodeInvalidParams {
+	if _, e := ada.call("room_join", map[string]any{"room_id": "elsewhere"}); !errors.Is(e, apron.ErrInvalidParams) {
 		t.Errorf("room_join of another room: %v", e)
 	}
 	ada.ok("room_join", map[string]any{"room_id": DefaultRoom})
@@ -914,7 +914,7 @@ func TestFailedJoinLeavesTheConnectionOpen(t *testing.T) {
 	c.ssh("Guest1", nil).expect("Guest1 joined")
 
 	ada := c.dial()
-	if err := ada.auth("ada"); apron.CodeOf(err) != apron.CodeDenied {
+	if err := ada.auth("ada"); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("auth with both names taken: %v", err)
 	}
 	// Nothing the failed sign-in sent goes out: not the welcome, not the
@@ -1010,10 +1010,10 @@ func TestCommandList(t *testing.T) {
 	bea.expect(text("must be op"))
 
 	// Every command line is checked as a line of input.
-	if _, e := ada.call("command", map[string]any{"body": map[string]any{"text": "/msg op " + strings.Repeat("x", maxInputLength)}}); e == nil || e.Code != apron.CodeTooLarge {
+	if _, e := ada.call("command", map[string]any{"body": map[string]any{"text": "/msg op " + strings.Repeat("x", maxInputLength)}}); !errors.Is(e, apron.ErrTooLarge) {
 		t.Fatalf("long command: %v", e)
 	}
-	if _, e := ada.call("command", map[string]any{"room_id": "elsewhere", "body": map[string]any{"text": "/names"}}); e == nil || e.Code != apron.CodeInvalidParams {
+	if _, e := ada.call("command", map[string]any{"room_id": "elsewhere", "body": map[string]any{"text": "/names"}}); !errors.Is(e, apron.ErrInvalidParams) {
 		t.Fatalf("another room: %v", e)
 	}
 }
@@ -1122,7 +1122,7 @@ func TestRateLimited(t *testing.T) {
 	ada := c.apron("ada")
 	ada.ok("message", map[string]any{"body": map[string]any{"text": "one"}})
 	_, err := ada.call("message", map[string]any{"body": map[string]any{"text": "two"}})
-	if apron.CodeOf(err) != apron.CodeRetryAfter {
+	if !errors.Is(err, apron.ErrRetryAfter) {
 		t.Fatalf("over the limit: %v, want retry_after", err)
 	}
 	if delay, _, _ := apron.RetryDelay(err); delay != 3*time.Second {
