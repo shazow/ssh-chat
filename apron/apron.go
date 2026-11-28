@@ -37,7 +37,7 @@
 // A bot (package apron/bot) runs on the gateway's Server: a Local
 // connection is a member from the start, named as it asks, or as a guest
 // when the name is taken, with a user_id of the gateway's own, which the
-// server tells it of (Bot.User); its Data is the gateway's.
+// server tells it of (Bot.Identity); its Data is the gateway's.
 //
 //	local := func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
 //		return gateway.Server().Local(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}, OnFrame: onFrame})
@@ -281,7 +281,7 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p apron.AuthParams, 
 	g.mu.Lock()
 	you, others, err := g.signInLocked(user)
 	if err == nil {
-		err = reply.Send(apron.AuthResult{You: &apron.CurrentUser{User: you}}, others...)
+		err = reply.Send(apron.AuthResult{You: apron.CurrentUser{User: you}}, others...)
 	}
 	g.mu.Unlock()
 	if g.afterAuth != nil {
@@ -302,7 +302,7 @@ func (g *Gateway) connected(ctx context.Context, c *server.Conn) error {
 	if !c.Local() {
 		return nil
 	}
-	u := c.User()
+	u, _ := c.Identity()
 	name := u.Name
 	if name == "" {
 		name = u.UserID
@@ -395,7 +395,7 @@ func (g *Gateway) signInLocked(user *message.User) (apron.User, []apron.Frame, e
 		if other.UserID == you.UserID {
 			continue
 		}
-		frame, err := apron.Encode(apron.UserUpdate{New: &other})
+		frame, err := apron.Encode(apron.UserUpdate{New: other})
 		if err != nil {
 			return apron.User{}, nil, err
 		}
@@ -420,7 +420,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 	if p.RoomID != "" && p.RoomID != g.room {
 		return g.errOneRoom
 	}
-	if p.ReplyTo != nil {
+	if p.ReplyTo.MessageID != 0 {
 		if _, ok := g.ids.Key(p.ReplyTo.MessageID); !ok {
 			return apron.InvalidParams("reply_to names no recent message")
 		}
@@ -443,7 +443,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 			break
 		}
 		m := message.NewPublicMsg(line, s.user)
-		if p.ReplyTo != nil && len(posted) == 0 {
+		if p.ReplyTo.MessageID != 0 && len(posted) == 0 {
 			g.mu.Lock()
 			g.log.replyTo[keyOf(m)] = p.ReplyTo
 			g.mu.Unlock()
@@ -492,11 +492,11 @@ func (g *Gateway) start(s *session, line string) error {
 
 func (g *Gateway) Me(ctx context.Context, c *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
 	s, _ := c.Data().(*session)
-	before := c.User()
-	if p.Name != nil && sanitize.Name(*p.Name) != s.user.Name() {
+	before, _ := c.Identity()
+	if p.Name.Set && sanitize.Name(p.Name.Value) != s.user.Name() {
 		// ssh-chat's names are one short word; the server may normalize
 		// what a client asks for (§1.1).
-		name := sanitize.Name(*p.Name)
+		name := sanitize.Name(p.Name.Value)
 		if name == "" {
 			return apron.InvalidParams("A name needs letters, digits, '.', '_', or '-'")
 		}
@@ -504,14 +504,14 @@ func (g *Gateway) Me(ctx context.Context, c *server.Conn, p apron.MeParams, repl
 			return err
 		}
 	}
-	if p.Status != nil {
+	if p.Status.Set {
 		away, _, _ := s.user.GetAway()
 		switch {
-		case *p.Status == statusAway && !away:
+		case p.Status.Value == statusAway && !away:
 			if err := g.run(ctx, s, "/away away"); err != nil {
 				return err
 			}
-		case *p.Status != statusAway && away:
+		case p.Status.Value != statusAway && away:
 			if err := g.run(ctx, s, "/back"); err != nil {
 				return err
 			}
@@ -525,7 +525,7 @@ func (g *Gateway) Me(ctx context.Context, c *server.Conn, p apron.MeParams, repl
 		return errDisconnected
 	}
 	// The complete object, with what the request cleared (§3.3.2).
-	return reply.Send(you.Complete(*before))
+	return reply.Send(you.Complete(before))
 }
 
 // check applies ssh-chat's limits on input.
@@ -541,7 +541,7 @@ func (g *Gateway) check(s *session, line string) error {
 
 // withNames returns a body's text with each mention written as the
 // member's name, which is how SSH users see one another.
-func (g *Gateway) withNames(body *apron.Body) string {
+func (g *Gateway) withNames(body apron.Body) string {
 	text := body.Text
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -664,7 +664,7 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *apron.LogID,
 	case *message.PrivateMsg:
 		from, to := g.userIDLocked(m.From()), g.userIDLocked(m.To())
 		c.Notify(apron.Message{
-			RoomID: g.room, From: apron.User{UserID: from, Name: m.From().Name()}, Body: &apron.Body{Text: m.Body()},
+			RoomID: g.room, From: apron.User{UserID: from, Name: m.From().Name()}, Body: apron.Body{Text: m.Body()},
 			Ext: apron.Ext{}.With("ssh-chat", map[string]any{"private": true, "to": to}),
 		})
 	case message.PublicMsg, *message.EmoteMsg, *message.AnnounceMsg:

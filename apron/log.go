@@ -37,7 +37,7 @@ type logState struct {
 	// replyTo holds what messages from Apron clients reply to, which
 	// ssh-chat has no place for, by message key, while they are in the
 	// buffer.
-	replyTo map[msgKey]*apron.MessageRef
+	replyTo map[msgKey]apron.MessageRef
 	// known are the members as last seen, as current user objects: what
 	// every client has been told of them. departed are those who have left
 	// since, latest last, whose leave may not be announced yet.
@@ -52,7 +52,7 @@ type logState struct {
 
 func (l *logState) init() {
 	l.memberships = make(map[apron.LogID]*apron.Membership)
-	l.replyTo = make(map[msgKey]*apron.MessageRef)
+	l.replyTo = make(map[msgKey]apron.MessageRef)
 	l.known = make(map[*message.User]apron.User)
 }
 
@@ -236,7 +236,7 @@ func (g *Gateway) classifyLocked(id apron.LogID, text string, members []*chat.Me
 
 // recordLocked returns the record of a message in the log.
 func (g *Gateway) recordLocked(m message.Message, id apron.LogID) (apron.Record, bool) {
-	snapshot := func(from apron.User, body *apron.Body, ext apron.Ext) (apron.Record, bool) {
+	snapshot := func(from apron.User, body apron.Body, ext apron.Ext) (apron.Record, bool) {
 		return apron.Record{LogID: id, Message: &apron.Message{
 			MessageID: id, LogID: id, RoomID: g.room, From: from, Body: body,
 			ReplyTo: g.log.replyTo[keyOf(m)], Ext: ext,
@@ -244,15 +244,15 @@ func (g *Gateway) recordLocked(m message.Message, id apron.LogID) (apron.Record,
 	}
 	switch m := m.(type) {
 	case message.PublicMsg:
-		return snapshot(g.recordedLocked(m.From()), &apron.Body{Text: m.Body()}, nil)
+		return snapshot(g.recordedLocked(m.From()), apron.Body{Text: m.Body()}, nil)
 	case *message.EmoteMsg:
-		return snapshot(g.recordedLocked(m.From()), &apron.Body{Text: "_" + m.Body() + "_", Format: apron.Markdown},
+		return snapshot(g.recordedLocked(m.From()), apron.Body{Text: "_" + m.Body() + "_", Format: apron.Markdown},
 			apron.Ext{}.With("ssh-chat", map[string]any{"emote": true}))
 	case *message.AnnounceMsg:
 		if membership := g.log.memberships[id]; membership != nil {
 			return apron.Record{LogID: id, Membership: membership}, true
 		}
-		return snapshot(apron.RoomNotice, &apron.Body{Text: plain(m.Body())}, nil)
+		return snapshot(apron.RoomNotice, apron.Body{Text: plain(m.Body())}, nil)
 	}
 	return apron.Record{}, false
 }
