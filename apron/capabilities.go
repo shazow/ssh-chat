@@ -90,7 +90,7 @@ func (g *Gateway) RoomList(_ context.Context, _ *server.Conn, p apron.RoomListPa
 	defer g.mu.Unlock()
 	g.syncLocked()
 	log := g.logLocked()
-	room := apron.RoomView{Room: g.roomLocked(), LatestLogID: log.Latest, HistoryLogID: &log.Lower}
+	room := apron.RoomView{Room: g.roomLocked(), LatestLogID: log.Latest, HistoryLogID: apron.At(log.Lower)}
 	result := apron.RoomListResult{Joined: []apron.RoomView{}}
 	if p.Members {
 		room.Members = g.membersLocked()
@@ -141,7 +141,7 @@ func (g *Gateway) RoomLeave(ctx context.Context, c *server.Conn, p apron.RoomLea
 }
 
 func (g *Gateway) RoomSet(_ context.Context, _ *server.Conn, p apron.RoomSetParams, _ server.Reply[apron.RoomSetResult]) error {
-	if p.RoomID == "" && p.Private != nil && *p.Private {
+	if p.RoomID == "" && p.Private == apron.Private {
 		return apron.Unsupported("This server has no private rooms")
 	}
 	return apron.Denied("This server has one room, which can't be changed")
@@ -169,8 +169,8 @@ func (g *Gateway) Status(_ context.Context, c *server.Conn, p apron.StatusParams
 	if p.RoomID != "" && p.RoomID != g.room {
 		return g.errOneRoom
 	}
-	if p.Mute != nil {
-		c.Notify(apron.StatusUpdate{RoomID: p.RoomID, Mute: *p.Mute})
+	if p.Mute.State != apron.MuteUnchanged {
+		c.Notify(apron.StatusUpdate{RoomID: p.RoomID, Mute: p.Mute})
 	}
 	return nil
 }
