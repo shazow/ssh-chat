@@ -1047,7 +1047,7 @@ func TestBot(t *testing.T) {
 	}
 	t.Cleanup(func() { echo.Close() })
 	alice.expect("echo joined")
-	u, _ := echo.Identity()
+	u := echo.Identity()
 	if bot := membership(ada, "echo", true); bot["user_id"] != echo.UserID() || u.Name != "echo" {
 		t.Fatalf("the bot's user: %v, %+v", bot, u)
 	}
@@ -1104,7 +1104,7 @@ func TestBot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u, _ := twin.Identity(); u.UserID == "echo" || u.UserID == echo.UserID() || !strings.HasPrefix(u.Name, "Guest") {
+	if u := twin.Identity(); u.UserID == "echo" || u.UserID == echo.UserID() || !strings.HasPrefix(u.Name, "Guest") {
 		t.Fatalf("the second echo is %+v", u)
 	}
 	twin.Close()

@@ -302,7 +302,7 @@ func (g *Gateway) connected(ctx context.Context, c *server.Conn) error {
 	if !c.Local() {
 		return nil
 	}
-	u, _ := c.Identity()
+	u := c.Identity()
 	name := u.Name
 	if name == "" {
 		name = u.UserID
@@ -420,7 +420,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 	if p.RoomID != "" && p.RoomID != g.room {
 		return g.errOneRoom
 	}
-	if p.ReplyTo.MessageID != 0 {
+	if !p.ReplyTo.IsZero() {
 		if _, ok := g.ids.Key(p.ReplyTo.MessageID); !ok {
 			return apron.InvalidParams("reply_to names no recent message")
 		}
@@ -443,7 +443,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 			break
 		}
 		m := message.NewPublicMsg(line, s.user)
-		if p.ReplyTo.MessageID != 0 && len(posted) == 0 {
+		if !p.ReplyTo.IsZero() && len(posted) == 0 {
 			g.mu.Lock()
 			g.log.replyTo[keyOf(m)] = p.ReplyTo
 			g.mu.Unlock()
@@ -492,7 +492,7 @@ func (g *Gateway) start(s *session, line string) error {
 
 func (g *Gateway) Me(ctx context.Context, c *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
 	s, _ := c.Data().(*session)
-	before, _ := c.Identity()
+	before := c.Identity()
 	if p.Name.Set && sanitize.Name(p.Name.Value) != s.user.Name() {
 		// ssh-chat's names are one short word; the server may normalize
 		// what a client asks for (§1.1).
