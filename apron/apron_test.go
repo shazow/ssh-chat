@@ -1047,8 +1047,9 @@ func TestBot(t *testing.T) {
 	}
 	t.Cleanup(func() { echo.Close() })
 	alice.expect("echo joined")
-	if bot := membership(ada, "echo", true); bot["user_id"] != echo.UserID() || echo.User().Name != "echo" {
-		t.Fatalf("the bot's user: %v, %+v", bot, echo.User())
+	u, _ := echo.Identity()
+	if bot := membership(ada, "echo", true); bot["user_id"] != echo.UserID() || u.Name != "echo" {
+		t.Fatalf("the bot's user: %v, %+v", bot, u)
 	}
 
 	alice.say("echo: hello")
@@ -1086,7 +1087,7 @@ func TestBot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := probe.Call(within(t), "command", apron.CommandParams{Body: &apron.Body{Text: "/whois echo"}}); err != nil {
+	if _, err := probe.Call(within(t), "command", apron.CommandParams{Body: apron.Body{Text: "/whois echo"}}); err != nil {
 		t.Fatal(err)
 	}
 	for len(got) > 0 {
@@ -1103,7 +1104,7 @@ func TestBot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u := twin.User(); u.UserID == "echo" || u.UserID == echo.UserID() || !strings.HasPrefix(u.Name, "Guest") {
+	if u, _ := twin.Identity(); u.UserID == "echo" || u.UserID == echo.UserID() || !strings.HasPrefix(u.Name, "Guest") {
 		t.Fatalf("the second echo is %+v", u)
 	}
 	twin.Close()
@@ -1124,7 +1125,7 @@ func TestRateLimited(t *testing.T) {
 	if apron.CodeOf(err) != apron.CodeRetryAfter {
 		t.Fatalf("over the limit: %v, want retry_after", err)
 	}
-	if data, _ := err.Data.(map[string]any); data["retry_after"] != 3 && data["retry_after"] != float64(3) {
-		t.Errorf("retry_after: %#v, want 3", err.Data)
+	if delay, _, _ := apron.RetryDelay(err); delay != 3*time.Second {
+		t.Errorf("retry_after: %s, want 3s", err.Data)
 	}
 }
