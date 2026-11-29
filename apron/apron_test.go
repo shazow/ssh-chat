@@ -1022,7 +1022,7 @@ func TestBot(t *testing.T) {
 			var n struct {
 				Params apron.Message `json:"params"`
 			}
-			if json.Unmarshal(f, &n) == nil && n.Params.From.UserID == apron.PrivateNotice.UserID {
+			if json.Unmarshal(f, &n) == nil && n.Params.From.UserID == apron.PrivateIdentity.UserID {
 				got <- n.Params.Body.Text
 			}
 		},
