@@ -52,7 +52,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -110,6 +109,11 @@ type Gateway struct {
 	// request that names another.
 	room       string
 	errOneRoom *apron.Error
+	// roomCreated is the log_id of the room's creation, where its history
+	// starts, and roomLogID that of its latest record, with topic, the
+	// room's description in it: a new one when the topic changes.
+	roomCreated apron.LogID
+	topic       string
 	// roomLogID is the log_id of the room's record, issued when the gateway
 	// started, before any message's.
 	roomLogID apron.LogID
@@ -163,6 +167,7 @@ func New(config Config) *Gateway {
 	g.errOneRoom = apron.InvalidParams("This server has one room, " + g.room)
 	g.ids.Clock = &g.clock
 	g.roomLogID = g.clock.Next()
+	g.roomCreated, g.topic = g.roomLogID, g.host.Topic()
 	g.log.init()
 	checkOrigin := server.OriginPatterns(config.Origins...)
 	router := g.newRouter(g.host.Commands())
@@ -430,19 +435,29 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 	// Every new message's result has its message_id, so one ssh-chat
 	// would post nothing of, as with no text or only blank lines, is
 	// refused (§3.5.1).
-	lines := strings.Split(strings.ReplaceAll(g.withNames(p.Body), "\r\n", "\n"), "\n")
-	if !slices.ContainsFunc(lines, func(line string) bool { return strings.TrimRight(line, " \t") != "" }) {
+	var lines []string
+	for line := range strings.SplitSeq(strings.ReplaceAll(g.withNames(p.Body), "\r\n", "\n"), "\n") {
+		if line = strings.TrimRight(line, " \t"); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
 		return apron.InvalidParams("A new message needs text")
+	}
+	// Every line is checked before any is posted, so that a message is
+	// posted whole or refused; it counts once against the member's rate,
+	// as the one request it is, whatever lines it has.
+	for _, line := range lines {
+		if err := checkLength(line); err != nil {
+			return err
+		}
+	}
+	if err := checkRate(s); err != nil {
+		return err
 	}
 	var posted []message.PublicMsg
 	var err error
 	for _, line := range lines {
-		if line = strings.TrimRight(line, " \t"); line == "" {
-			continue
-		}
-		if err = g.check(s, line); err != nil {
-			break
-		}
 		m := message.NewPublicMsg(line, s.user)
 		if !p.ReplyTo.IsZero() && len(posted) == 0 {
 			g.mu.Lock()
@@ -531,9 +546,23 @@ func (g *Gateway) Me(ctx context.Context, c *server.Conn, p apron.MeParams, repl
 
 // check applies ssh-chat's limits on input.
 func (g *Gateway) check(s *session, line string) error {
+	if err := checkLength(line); err != nil {
+		return err
+	}
+	return checkRate(s)
+}
+
+// checkLength refuses a line longer than ssh-chat takes.
+func checkLength(line string) error {
 	if len(line) > maxInputLength {
 		return apron.TooLarge(fmt.Sprintf("A line is at most %d bytes", maxInputLength))
 	}
+	return nil
+}
+
+// checkRate counts one line against the member's rate, and refuses it past
+// the limit.
+func checkRate(s *session) error {
 	if s.limit.Count(1) != nil {
 		return apron.RetryAfter("Rate limiting is in effect", 3*time.Second)
 	}

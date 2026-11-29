@@ -201,6 +201,7 @@ func (g *Gateway) syncLocked() {
 			delete(g.users, id)
 		}
 	}
+	g.syncTopicLocked()
 }
 
 // classifyLocked records an announcement that is a join or a leave as a
@@ -277,7 +278,7 @@ func (g *Gateway) logLocked() server.Log {
 		records = append(records, apron.Record{LogID: g.log.snapshots[i].LogID, Membership: &g.log.snapshots[i]})
 	}
 	slices.SortFunc(records, func(a, b apron.Record) int { return cmp.Compare(a.LogID, b.LogID) })
-	log := server.Log{Records: records, Lower: g.roomLogID, Latest: records[len(records)-1].LogID}
+	log := server.Log{Records: records, Lower: g.roomCreated, Latest: records[len(records)-1].LogID}
 	if g.log.evicted {
 		// The room's record went with the first message the buffer
 		// dropped.
