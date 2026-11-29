@@ -824,24 +824,19 @@ func TestOpRemovalReachesClients(t *testing.T) {
 	c.auth.Op(key.PublicKey(), 0)
 	op := c.ssh("op", key)
 	op.expect("op joined")
-	ada := c.apron("ada")
-	bea := c.apron("bea")
+	ada, adaUser := c.signIn("ada")
+	bea, _ := c.signIn("bea")
 
-	roles := func(u *apronUser, role string) any {
-		t.Helper()
-		update := params(u.expect(userUpdate(role, ada.you.UserID, "roles")))[role].(map[string]any)
-		return update["roles"]
-	}
 	op.say("/op ada")
-	ada.expect(text("Made op"))
-	if you, others := roles(ada, "you"), roles(bea, "new"); fmt.Sprint(you, others) != "[op] [op]" {
-		t.Fatalf("op: you %v, others %v", you, others)
+	expect(t, ada, said("Made op"))
+	if you, others := roles(t, ada, "you", adaUser.UserID), roles(t, bea, "new", adaUser.UserID); you != `["op"]` || others != `["op"]` {
+		t.Fatalf("op: you %s, others %s", you, others)
 	}
 	op.say("/op ada remove")
-	ada.expect(text("Removed op"))
-	for _, got := range []any{roles(ada, "you"), roles(bea, "new")} {
-		if r, ok := got.([]any); !ok || len(r) != 0 {
-			t.Fatalf("op taken away: roles %v, not []", got)
+	expect(t, ada, said("Removed op"))
+	for _, got := range []string{roles(t, ada, "you", adaUser.UserID), roles(t, bea, "new", adaUser.UserID)} {
+		if got != "[]" {
+			t.Fatalf("op taken away: roles %s, not []", got)
 		}
 	}
 }
@@ -852,11 +847,8 @@ func TestOpRemovalReachesClients(t *testing.T) {
 func TestUserUpdatesInOrder(t *testing.T) {
 	c := newChat(t)
 	c.ssh("bob", nil).expect("bob joined")
-	ada := c.apron("ada")
-	bobID := params(ada.expect(func(f map[string]any) bool {
-		u, _ := params(f)["new"].(map[string]any)
-		return f["method"] == "user" && u["name"] == "bob"
-	}))["new"].(map[string]any)["user_id"].(string)
+	ada, _ := c.signIn("ada")
+	bobID := expect(t, ada, func(u apron.UserUpdate) bool { return u.New.Name == "bob" }).New.UserID
 	bob, _ := c.host.MemberByID("bob")
 
 	// bob goes away and comes back, over and over, while connections'
@@ -893,14 +885,15 @@ func TestUserUpdatesInOrder(t *testing.T) {
 	c.gateway.mu.Unlock()
 
 	// Every frame sent before the reply has arrived with it.
-	_, before, err := ada.c.CallFrames(within(t), "history", map[string]any{"limit": 1})
+	_, before, err := ada.CallFrames(within(t), "history", apron.HistoryParams{Limit: 1})
 	if err != nil {
 		t.Fatalf("history: %v", err)
 	}
-	var statuses []string
+	var statuses []apron.Status
 	for _, f := range before {
-		if m := object(f); userUpdate("new", bobID, "status")(m) {
-			statuses = append(statuses, params(m)["new"].(map[string]any)["status"].(string))
+		var u apron.UserUpdate
+		if f.Method == "user" && f.Decode(&u) == nil && u.New.UserID == bobID && (u.New.Status != "" || slices.Contains(u.New.Cleared, "status")) {
+			statuses = append(statuses, u.New.Status)
 		}
 	}
 	// Each change is sent once, so the statuses alternate, and the last is
@@ -910,7 +903,7 @@ func TestUserUpdatesInOrder(t *testing.T) {
 			t.Fatalf("bob's statuses out of order: %v", statuses)
 		}
 	}
-	if len(statuses) == 0 || statuses[len(statuses)-1] != "online" {
+	if len(statuses) == 0 || statuses[len(statuses)-1] != apron.StatusOnline {
 		t.Fatalf("bob's statuses end wrong: %v", statuses)
 	}
 }
@@ -933,17 +926,13 @@ func TestSignInSeesChangesMadeDuringAuth(t *testing.T) {
 		c.gateway.syncLocked()
 		c.gateway.mu.Unlock()
 	}
-	ada := c.apron("ada")
-	opUser := params(ada.expect(func(f map[string]any) bool {
-		u, _ := params(f)["new"].(map[string]any)
-		return f["method"] == "user" && u["name"] == "op"
-	}))["new"].(map[string]any)
-	if fmt.Sprint(opUser["roles"]) != "[op]" {
-		t.Fatalf("op as of the sign-in: %v", opUser)
+	ada, _ := c.signIn("ada")
+	opUser := expect(t, ada, func(u apron.UserUpdate) bool { return u.New.Name == "op" }).New
+	if !slices.Equal(opUser.Roles, []string{"op"}) {
+		t.Fatalf("op as of the sign-in: %+v", opUser)
 	}
-	update := params(ada.expect(userUpdate("new", opUser["user_id"].(string), "roles")))["new"].(map[string]any)
-	if roles, ok := update["roles"].([]any); !ok || len(roles) != 0 {
-		t.Fatalf("the change made during auth: %v", update)
+	if update := roles(t, ada, "new", opUser.UserID); update != "[]" {
+		t.Fatalf("the change made during auth: roles %s", update)
 	}
 }
 
@@ -963,14 +952,21 @@ func TestMessageReachesOthersBeforeItsResult(t *testing.T) {
 			<-release
 		}
 	}
-	ada, bob := c.apron("ada"), c.apron("bob")
-	bobID.Store(bob.you.UserID)
-	posted := ada.send("message", map[string]any{"room_id": DefaultRoom, "body": map[string]any{"text": "held up"}})
+	ada, _ := c.signIn("ada")
+	bob, bobUser := c.signIn("bob")
+	bobID.Store(bobUser.UserID)
 	time.AfterFunc(200*time.Millisecond, func() { close(release) })
-	ada.expect(func(f map[string]any) bool { return f["id"] == posted })
-	asked := bob.send("me", map[string]any{})
-	first := bob.expect(func(f map[string]any) bool { return f["id"] == asked || text("held up")(f) })
-	if first["id"] == asked {
+	if _, err := ada.Post(within(t), apron.MessageParams{RoomID: DefaultRoom, Body: apron.Body{Text: "held up"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, before, err := bob.CallFrames(within(t), "me", apron.MeParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(before, func(f aprontest.Frame) bool {
+		var m apron.Message
+		return f.Method == "message" && f.Decode(&m) == nil && said("held up")(m)
+	}) {
 		t.Fatal("bob's reply came before the message whose result ada had")
 	}
 }
@@ -981,8 +977,8 @@ func TestMessageReachesOthersBeforeItsResult(t *testing.T) {
 // They still arrive in log order, once each (§3.5.3).
 func TestMessagesArriveInLogOrder(t *testing.T) {
 	c := newChat(t)
-	c.apron("ada")
-	bob := c.apron("bob")
+	c.signIn("ada")
+	bob, _ := c.signIn("bob")
 	sender, _ := c.host.MemberByID("ada")
 	member, _ := c.host.MemberByID("bob")
 	first, second := message.NewPublicMsg("first", sender.User), message.NewPublicMsg("second", sender.User)
@@ -995,8 +991,7 @@ func TestMessagesArriveInLogOrder(t *testing.T) {
 	member.User.Send(message.NewPublicMsg("third", sender.User))
 	var got []string
 	for len(got) == 0 || got[len(got)-1] != "third" {
-		f := bob.expect(func(f map[string]any) bool { return f["method"] == "message" })
-		got = append(got, fmt.Sprint(params(f)["body"].(map[string]any)["text"]))
+		got = append(got, expect[apron.Message](t, bob, nil).Body.Text)
 	}
 	if want := []string{"first", "second", "third"}; !slices.Equal(got, want) {
 		t.Fatalf("bob's messages: %q, want %q", got, want)
@@ -1012,27 +1007,27 @@ func TestFailedJoinLeavesTheConnectionOpen(t *testing.T) {
 	c.ssh("ada", nil).expect("ada joined")
 	c.ssh("Guest1", nil).expect("Guest1 joined")
 
-	ada := c.dial()
-	if err := ada.auth("ada"); !errors.Is(err, apron.ErrDenied) {
+	ada := aprontest.Connect(t, c.gateway.Server())
+	if _, err := ada.Auth(within(t), guest("ada")); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("auth with both names taken: %v", err)
 	}
 	// Nothing the failed sign-in sent goes out: not the welcome, not the
 	// history; a request before sign-in is refused.
-	if _, e := ada.call("history", map[string]any{}); e == nil {
-		t.Fatal("history before sign-in")
+	if _, err := ada.Call(within(t), "history", apron.HistoryParams{}); !errors.As(err, new(*apron.Error)) {
+		t.Fatalf("history before sign-in: %v", err)
 	}
-	if err := ada.c.Sync(within(t)); err != nil {
+	if err := ada.Sync(within(t)); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
-	if pending := ada.c.Pending(); len(pending) != 0 {
+	if pending := ada.Pending(); len(pending) != 0 {
 		t.Fatalf("frames of a failed sign-in: %s", pending[0].Raw)
 	}
-	if err := ada.auth("ada_too"); err != nil {
+	if _, err := ada.Auth(within(t), guest("ada_too")); err != nil {
 		t.Fatalf("a second auth: %v", err)
 	}
-	ada.expect(text("welcome"))
-	ada.ok("message", map[string]any{"body": map[string]any{"text": "made it"}})
-	ada.expect(text("made it"))
+	expect(t, ada, said("welcome"))
+	post(t, ada, "made it")
+	expect(t, ada, said("made it"))
 }
 
 func TestOrigins(t *testing.T) {
