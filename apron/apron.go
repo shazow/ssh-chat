@@ -125,8 +125,11 @@ type Gateway struct {
 	// be delivered to a connection, before deliver takes g.mu.
 	beforeDeliver func(*server.Conn, message.Message)
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// userIDs are the user_ids the gateway gave users, and users those
+	// users by user_id.
 	userIDs map[*message.User]string
+	users   map[string]*message.User
 	// members are the users of the Apron connections that have joined the
 	// room, with their connections.
 	members map[*message.User]*server.Conn
@@ -143,6 +146,7 @@ func New(config Config) *Gateway {
 		history: config.History,
 		version: config.Version,
 		userIDs: make(map[*message.User]string),
+		users:   make(map[string]*message.User),
 		members: make(map[*message.User]*server.Conn),
 		limiter: func() rateio.Limiter { return rateio.NewSimpleLimiter(3, 3*time.Second) },
 	}
@@ -546,13 +550,41 @@ func (g *Gateway) withNames(body apron.Body) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, userID := range body.Mentions {
-		for user, id := range g.userIDs {
-			if id == userID {
-				text = strings.ReplaceAll(text, "@"+userID, user.Name())
-			}
+		if user, ok := g.users[userID]; ok {
+			text = replaceMention(text, userID, user.Name())
 		}
 	}
 	return text
+}
+
+// replaceMention writes each mention of userID in text, @ and the whole
+// user_id, as name: one within a longer ID, such as u10 for u1, or after
+// an ID's character, is another's (Appendix A.3).
+func replaceMention(text, userID, name string) string {
+	mention := "@" + userID
+	var b strings.Builder
+	from := 0
+	for {
+		i := strings.Index(text[from:], mention)
+		if i < 0 {
+			b.WriteString(text[from:])
+			return b.String()
+		}
+		start := from + i
+		end := start + len(mention)
+		b.WriteString(text[from:start])
+		if end < len(text) && isIDByte(text[end]) || start > 0 && isIDByte(text[start-1]) {
+			b.WriteString(mention)
+		} else {
+			b.WriteString(name)
+		}
+		from = end
+	}
+}
+
+// isIDByte reports whether c can be part of an ID (Appendix A.3).
+func isIDByte(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("_.+@:-", c) >= 0
 }
 
 // barrier is a message that marks a place in a member's queue.

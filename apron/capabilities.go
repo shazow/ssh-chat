@@ -14,35 +14,19 @@ import (
 // Users.
 
 // userIDLocked returns a member's user_id, giving one to a user the gateway
-// has not seen before: the next of the gateway's own that nobody has.
+// has not seen before: the next of the gateway's own, never given before.
 func (g *Gateway) userIDLocked(user *message.User) string {
 	if id, ok := g.userIDs[user]; ok {
 		return id
 	}
-	var id string
-	for id == "" || g.userByIDLocked(id) != nil {
-		g.nextID++
-		id = fmt.Sprintf("u%d", g.nextID)
-	}
-	g.userIDs[user] = id
+	g.nextID++
+	id := fmt.Sprintf("u%d", g.nextID)
+	g.userIDs[user], g.users[id] = id, user
 	return id
 }
 
-// userByIDLocked returns the user with a user_id, the member in the room
-// when another, who has left, had it before.
-func (g *Gateway) userByIDLocked(userID string) *message.User {
-	var found *message.User
-	for user, id := range g.userIDs {
-		if id != userID {
-			continue
-		}
-		if _, ok := g.host.Member(user); ok {
-			return user
-		}
-		found = user
-	}
-	return found
-}
+// userByIDLocked returns the user with a user_id, or nil.
+func (g *Gateway) userByIDLocked(userID string) *message.User { return g.users[userID] }
 
 // userLocked returns a member's complete current user object (§3.3.1).
 func (g *Gateway) userLocked(user *message.User) apron.User {
