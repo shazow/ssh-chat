@@ -405,43 +405,39 @@ func TestChatBothWays(t *testing.T) {
 	alice := c.ssh("alice", nil)
 	alice.expect("alice joined")
 
-	ada := c.apron("ada")
-	if ada.you.Name != "ada" || ada.you.Status != "online" {
-		t.Fatalf("auth: %+v", ada.you)
+	ada, you := c.signIn("ada")
+	if you.Name != "ada" || you.Status != apron.StatusOnline {
+		t.Fatalf("auth: %+v", you)
 	}
 	// The others in the room, with their statuses, follow the result
 	// (§4.5.4).
-	ada.expect(func(f map[string]any) bool {
-		u, _ := params(f)["new"].(map[string]any)
-		return f["method"] == "user" && u["name"] == "alice" && u["status"] == "online"
-	})
+	expect(t, ada, func(u apron.UserUpdate) bool { return u.New.Name == "alice" && u.New.Status == apron.StatusOnline })
 	alice.expect("ada joined")
 	// A join is a membership, not a message.
-	membership(ada, "ada", true)
+	member(t, ada, "ada", true)
 
 	// Apron to SSH.
-	result := ada.ok("message", map[string]any{"body": map[string]any{"text": "hello from apron"}})
-	if id, _ := result["message_id"].(string); id == "" {
-		t.Fatalf("message: %v", result)
+	if result := post(t, ada, "hello from apron"); result.MessageID == 0 {
+		t.Fatalf("message: %+v", result)
 	}
 	alice.expect("ada: hello from apron")
 
 	// SSH to Apron, with the sender as a stable user.
 	alice.say("hello from ssh")
-	got := ada.expect(text("hello from ssh"))
-	if from(got)["name"] != "alice" || params(got)["message_id"] == nil || params(got)["room_id"] != DefaultRoom {
-		t.Fatalf("snapshot: %v", got)
+	got := expect(t, ada, said("hello from ssh"))
+	if got.From.Name != "alice" || got.MessageID == 0 || got.RoomID != DefaultRoom {
+		t.Fatalf("snapshot: %+v", got)
 	}
-	aliceID := from(got)["user_id"]
+	aliceID := got.From.UserID
 
 	// A rename keeps the user_id.
 	alice.say("/nick alicia")
-	ada.expect(text("alice is now known as alicia"))
+	expect(t, ada, said("alice is now known as alicia"))
 	// (A third line: ssh-chat lets in three in three seconds.)
 	alice.say("/me waves")
-	got = ada.expect(text("waves"))
-	if from(got)["user_id"] != aliceID || from(got)["name"] != "alicia" {
-		t.Fatalf("after rename: %v", from(got))
+	got = expect(t, ada, said("waves"))
+	if got.From.UserID != aliceID || got.From.Name != "alicia" {
+		t.Fatalf("after rename: %+v", got.From)
 	}
 }
 
@@ -449,57 +445,50 @@ func TestCommandsAndPrivateMessages(t *testing.T) {
 	c := newChat(t)
 	alice := c.ssh("alice", nil)
 	alice.expect("alice joined")
-	ada := c.apron("ada")
+	ada, you := c.signIn("ada")
 
 	// A command reply is a ~private notice, before the result.
-	id := ada.send("command", map[string]any{"body": map[string]any{"text": "/names"}})
-	notice := ada.expect(func(f map[string]any) bool {
-		return (text("alice")(f) && from(f)["user_id"] == "~private") || f["id"] == id
-	})
-	if f := from(notice); f == nil || f["user_id"] != "~private" {
-		t.Fatalf("expected the notice before the result, got %v", notice)
+	if notices, err := ada.Command(within(t), "", "/names"); err != nil || !strings.Contains(strings.Join(notices, "\n"), "alice") {
+		t.Fatalf("expected the notice before the result, got %q %v", notices, err)
 	}
 
 	// An Apron client's private message reaches the SSH user.
-	ada.ok("command", map[string]any{"body": map[string]any{"text": "/msg alice psst"}})
+	run(t, ada, "/msg alice psst")
 	alice.expect("[PM from ada] psst")
 
 	// And an SSH user's reaches the Apron client, marked private.
 	alice.say("/msg ada hi back")
-	pm := ada.expect(text("hi back"))
-	ext, _ := params(pm)["ext"].(map[string]any)["ssh-chat"].(map[string]any)
-	if from(pm)["name"] != "alice" || ext["private"] != true || params(pm)["message_id"] != nil {
-		t.Fatalf("private message: %v", pm)
+	pm := expect(t, ada, said("hi back"))
+	var ext struct{ Private bool }
+	if err := json.Unmarshal(pm.Ext["ssh-chat"], &ext); err != nil || pm.From.Name != "alice" || !ext.Private || pm.MessageID != 0 {
+		t.Fatalf("private message: %+v", pm)
 	}
 
 	// Too much input is refused, as over SSH.
 	long := strings.Repeat("x", maxInputLength+1)
-	if _, e := ada.call("message", map[string]any{"body": map[string]any{"text": long}}); !errors.Is(e, apron.ErrTooLarge) {
-		t.Fatalf("long line: %v", e)
+	if _, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: long}}); !errors.Is(err, apron.ErrTooLarge) {
+		t.Fatalf("long line: %v", err)
 	}
 
 	// Unknown commands fail as ssh-chat says.
-	ada.ok("command", map[string]any{"body": map[string]any{"text": "/nope"}})
-	ada.expect(text("Err:"))
+	run(t, ada, "/nope")
+	expect(t, ada, said("Err:"))
 
 	// me renames through ssh-chat, which normalizes the name.
-	you, _ := ada.ok("me", map[string]any{"name": "Ada L"})["you"].(map[string]any)
-	if you["name"] != "AdaL" || you["user_id"] != ada.you.UserID || you["status"] != "online" {
-		t.Fatalf("me: %v", you)
+	me, err := ada.Me(within(t), apron.MeParams{Name: apron.To("Ada L")})
+	if err != nil || me.Name != "AdaL" || me.UserID != you.UserID || me.Status != apron.StatusOnline {
+		t.Fatalf("me: %+v %v", me, err)
 	}
 	alice.expect("ada is now known as AdaL")
 
 	// /nick sent as a command updates the connection's identity too.
-	ada.send("command", map[string]any{"body": map[string]any{"text": "/nick ada2"}})
-	ada.expect(func(f map[string]any) bool {
-		you, _ := params(f)["you"].(map[string]any)
-		return f["method"] == "user" && you["name"] == "ada2"
-	})
+	run(t, ada, "/nick ada2")
+	expect(t, ada, func(u apron.UserUpdate) bool { return u.You.Name == "ada2" })
 
 	// Mentions are written as names for SSH users.
 	alice.say("ping")
-	aliceID, _ := from(ada.expect(text("ping")))["user_id"].(string)
-	ada.ok("message", map[string]any{"body": map[string]any{"text": "@" + aliceID + " pong", "mentions": []string{aliceID}}})
+	aliceID := expect(t, ada, said("ping")).From.UserID
+	call[apron.MessageResult](t, ada, "message", apron.MessageParams{Body: apron.Body{Text: "@" + aliceID + " pong", Mentions: []string{aliceID}}})
 	alice.expect("ada2: alice pong")
 }
 
@@ -517,12 +506,12 @@ func TestOpsAndPolicy(t *testing.T) {
 	bob.expect("bob joined")
 
 	// Muted: the room shows a muted member's messages only to them.
-	ada := c.apron("ada")
+	ada, _ := c.signIn("ada")
 	bob.expect("ada joined")
 	op.say("/mute ada")
 	op.expect("Muted: ada")
-	ada.ok("message", map[string]any{"body": map[string]any{"text": "can anyone hear me"}})
-	ada.expect(text("can anyone hear me"))
+	post(t, ada, "can anyone hear me")
+	expect(t, ada, said("can anyone hear me"))
 	op.say("marker")
 	if line := bob.expect("op: "); !strings.Contains(line, "marker") {
 		t.Fatalf("bob saw a muted member's message: %q", line)
@@ -531,17 +520,18 @@ func TestOpsAndPolicy(t *testing.T) {
 	// Kicked: the connection closes with an error.
 	op.say("/kick ada")
 	op.expect("ada was kicked by op")
-	f, err := ada.c.Expect(within(t), func(f aprontest.Frame) bool { return f.Error != nil && f.ID == "" && f.Method == "" })
+	f, err := ada.Expect(within(t), func(f aprontest.Frame) bool { return f.Error != nil && f.ID == "" && f.Method == "" })
 	if err != nil || !errors.Is(f.Error, apron.ErrDenied) {
 		t.Fatalf("no error frame before the kick closed the connection: %v %v", f.Error, err)
 	}
-	if _, err := ada.c.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, apron.ErrClosed) {
+	if _, err := ada.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, apron.ErrClosed) {
 		t.Fatalf("the connection stayed open after the kick: %v", err)
 	}
 
-	// Banned by address: a new Apron client from it is refused.
+	// Banned by address: a new Apron client from it is refused. (A client
+	// in process has no address: this one comes over the WebSocket.)
 	c.auth.BanAddr(&net.TCPAddr{IP: net.ParseIP("127.0.0.1")}, time.Minute)
-	if err := c.dial().auth("ada"); !errors.Is(err, apron.ErrDenied) {
+	if _, err := c.dialWebSocket().Auth(within(t), guest("ada")); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("banned client signed in: %v", err)
 	}
 }
@@ -549,7 +539,7 @@ func TestOpsAndPolicy(t *testing.T) {
 func TestAllowlistKeepsApronOut(t *testing.T) {
 	c := newChat(t)
 	c.auth.SetAllowlistMode(true)
-	if err := c.dial().auth("ada"); !errors.Is(err, apron.ErrDenied) {
+	if _, err := aprontest.Connect(t, c.gateway.Server()).Auth(within(t), guest("ada")); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("allowlist: %v", err)
 	}
 }
