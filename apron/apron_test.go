@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -138,6 +139,122 @@ func (u *sshUser) expect(want string) string {
 			u.t.Fatalf("no ssh line with %q", want)
 		}
 	}
+}
+
+func guest(name string) apron.AuthParams { return apron.AuthParams{Scheme: "guest", Name: name} }
+
+// signIn connects an Apron client to the gateway's Server, in process, and
+// signs it in as a guest.
+func (c *testChat) signIn(name string) (*aprontest.Client, apron.User) {
+	c.t.Helper()
+	client, you := aprontest.SignIn(c.t, c.gateway.Server(), guest(name))
+	return client, you.User
+}
+
+// dialWebSocket connects an Apron client over the gateway's Handler, from
+// a real address, which has not signed in.
+func (c *testChat) dialWebSocket() *aprontest.Client {
+	c.t.Helper()
+	client, err := aprontest.Dial(within(c.t), c.wsURL)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.t.Cleanup(func() { client.Close() })
+	return client
+}
+
+// call sends a request and returns its result, failing on an error reply.
+func call[T any](t *testing.T, c *aprontest.Client, method string, params any) T {
+	t.Helper()
+	result, err := aprontest.Call[T](within(t), c, method, params)
+	if err != nil {
+		t.Fatalf("%s: %v", method, err)
+	}
+	return result
+}
+
+// expect waits for the first notification of T that match accepts, any
+// when match is nil, and fails when none comes. The frames before it stay
+// for later expects.
+func expect[T apron.Notification](t *testing.T, c *aprontest.Client, match func(T) bool) T {
+	t.Helper()
+	n, err := aprontest.Expect(within(t), c, match)
+	if err != nil {
+		t.Fatalf("no matching %s: %v", n.Method(), err)
+	}
+	return n
+}
+
+// said matches a message whose text contains want.
+func said(want string) func(apron.Message) bool {
+	return func(m apron.Message) bool { return strings.Contains(m.Body.Text, want) }
+}
+
+// post posts a message, failing on an error reply.
+func post(t *testing.T, c *aprontest.Client, text string) apron.MessageResult {
+	t.Helper()
+	result, err := c.Post(within(t), apron.MessageParams{Body: apron.Body{Text: text}})
+	if err != nil {
+		t.Fatalf("message %q: %v", text, err)
+	}
+	return result
+}
+
+// run runs a command line, failing on an error reply. Its notices stay for
+// expect.
+func run(t *testing.T, c *aprontest.Client, line string) {
+	t.Helper()
+	call[apron.CommandResult](t, c, "command", apron.CommandParams{Body: apron.Body{Text: line}})
+}
+
+// member waits for a room_update with a membership of the user named name,
+// and returns the user.
+func member(t *testing.T, c *aprontest.Client, name string, joined bool) apron.User {
+	t.Helper()
+	var user apron.User
+	expect(t, c, func(u apron.RoomUpdate) bool {
+		for _, m := range u.Memberships {
+			for _, e := range m.Members {
+				if e.User.Name == name && e.Joined == joined {
+					user = e.User
+					return true
+				}
+			}
+		}
+		return false
+	})
+	return user
+}
+
+// sent returns the fields of a user notification's object as role, "you"
+// or "new", each as it was sent, or nil for a frame of another method: for
+// a check of what a change carries, where a field left out, null, and
+// empty differ (§3.3.1).
+func sent(f aprontest.Frame, role string) map[string]string {
+	var params, user map[string]json.RawMessage
+	if f.Method != "user" || json.Unmarshal(f.Params, &params) != nil || json.Unmarshal(params[role], &user) != nil {
+		return nil
+	}
+	fields := make(map[string]string, len(user))
+	for k, v := range user {
+		fields[k] = string(v)
+	}
+	return fields
+}
+
+// roles waits for a user notification of userID's roles, as role ("you" or
+// "new"), and returns them as they were sent.
+func roles(t *testing.T, c *aprontest.Client, role, userID string) string {
+	t.Helper()
+	f, err := c.Expect(within(t), func(f aprontest.Frame) bool {
+		u := sent(f, role)
+		_, has := u["roles"]
+		return u["user_id"] == strconv.Quote(userID) && has
+	})
+	if err != nil {
+		t.Fatalf("no user notification of %s's roles as %s: %v", userID, role, err)
+	}
+	return sent(f, role)["roles"]
 }
 
 // apronUser is an Apron client.
