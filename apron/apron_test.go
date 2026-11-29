@@ -1129,3 +1129,19 @@ func TestRateLimited(t *testing.T) {
 		t.Errorf("retry_after: %s, want 3s", err.Data)
 	}
 }
+
+// A mention is rewritten as the member's name only where it is the whole
+// user_id: @u1 is not the start of @u10 (Appendix A.3).
+func TestReplaceMention(t *testing.T) {
+	for _, c := range []struct{ text, want string }{
+		{"@u10 hi", "@u10 hi"},
+		{"@u1 hi", "alice hi"},
+		{"@u1, @u1x @u1.", "alice, @u1x @u1."},
+		{"hi @u1", "hi alice"},
+		{"@u1@u1", "@u1@u1"},
+	} {
+		if got := replaceMention(c.text, "u1", "alice"); got != c.want {
+			t.Errorf("%q: %q, want %q", c.text, got, c.want)
+		}
+	}
+}
