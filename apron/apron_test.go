@@ -21,6 +21,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
 	"github.com/apron-chat/apron-server-go/apron/bot"
 	"github.com/apron-chat/apron-server-go/apron/server"
+	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/coder/websocket"
 	"github.com/shazow/rateio"
 	"golang.org/x/crypto/ssh"
@@ -1052,14 +1053,15 @@ func TestOrigins(t *testing.T) {
 	}
 }
 
-// commandNames returns the names of the commands ext:command_list lists.
-func commandNames(u *apronUser) []string {
-	u.t.Helper()
+// commandList returns the commands ext:command_list lists, and their names.
+func commandList(t *testing.T, c *aprontest.Client) ([]commands.Entry, []string) {
+	t.Helper()
+	list := call[commands.ListResult](t, c, "ext:command_list", nil).Commands
 	var names []string
-	for _, e := range u.ok("ext:command_list", nil)["commands"].([]any) {
-		names = append(names, e.(map[string]any)["name"].(string))
+	for _, e := range list {
+		names = append(names, e.Name)
 	}
-	return names
+	return list, names
 }
 
 func TestCommandList(t *testing.T) {
@@ -1071,44 +1073,43 @@ func TestCommandList(t *testing.T) {
 	c.auth.Op(key.PublicKey(), 0)
 	op := c.ssh("op", key)
 	op.expect("op joined")
-	ada := c.apron("ada")
+	ada, _ := c.signIn("ada")
 
 	// The commands of ssh-chat's /help, with its usage and help, op
 	// commands only for ops.
-	names := commandNames(ada)
+	list, names := commandList(t, ada)
 	if names[0] != "help" || !slices.Contains(names, "msg") || !slices.Contains(names, "nick") ||
 		slices.Contains(names, "kick") || slices.Contains(names, "quit") || slices.Contains(names, "me") {
 		t.Fatalf("command list: %v", names)
 	}
-	for _, e := range ada.ok("ext:command_list", nil)["commands"].([]any) {
-		if entry := e.(map[string]any); entry["name"] == "msg" &&
-			(entry["hint"] != "USER MESSAGE" || entry["description"] != "Send MESSAGE to USER." || fmt.Sprint(entry["uses"]) != "[body.mentions]") {
-			t.Fatalf("msg: %v", entry)
+	for _, e := range list {
+		if e.Name == "msg" && (e.Hint != "USER MESSAGE" || e.Description != "Send MESSAGE to USER." || !slices.Equal(e.Uses, []string{"body.mentions"})) {
+			t.Fatalf("msg: %+v", e)
 		}
 	}
 	op.say("/op ada")
-	ada.expect(text("Made op"))
-	if names := commandNames(ada); !slices.Contains(names, "kick") {
+	expect(t, ada, said("Made op"))
+	if _, names := commandList(t, ada); !slices.Contains(names, "kick") {
 		t.Fatalf("an op's command list: %v", names)
 	}
 
 	// /help is ssh-chat's, and commands it does not list still run.
-	ada.ok("command", map[string]any{"body": map[string]any{"text": "/help"}})
-	ada.expect(text("Operator commands"))
-	ada.ok("command", map[string]any{"body": map[string]any{"text": "/me waves"}})
+	run(t, ada, "/help")
+	expect(t, ada, said("Operator commands"))
+	run(t, ada, "/me waves")
 	op.expect("ada waves")
 
 	// An op command is ssh-chat's to refuse, as over SSH.
-	bea := c.apron("bea")
-	bea.ok("command", map[string]any{"body": map[string]any{"text": "/kick ada"}})
-	bea.expect(text("must be op"))
+	bea, _ := c.signIn("bea")
+	run(t, bea, "/kick ada")
+	expect(t, bea, said("must be op"))
 
 	// Every command line is checked as a line of input.
-	if _, e := ada.call("command", map[string]any{"body": map[string]any{"text": "/msg op " + strings.Repeat("x", maxInputLength)}}); !errors.Is(e, apron.ErrTooLarge) {
-		t.Fatalf("long command: %v", e)
+	if _, err := ada.Command(within(t), "", "/msg op "+strings.Repeat("x", maxInputLength)); !errors.Is(err, apron.ErrTooLarge) {
+		t.Fatalf("long command: %v", err)
 	}
-	if _, e := ada.call("command", map[string]any{"room_id": "elsewhere", "body": map[string]any{"text": "/names"}}); !errors.Is(e, apron.ErrInvalidParams) {
-		t.Fatalf("another room: %v", e)
+	if _, err := ada.Command(within(t), "elsewhere", "/names"); !errors.Is(err, apron.ErrInvalidParams) {
+		t.Fatalf("another room: %v", err)
 	}
 }
 
@@ -1118,7 +1119,7 @@ func TestBot(t *testing.T) {
 	c := newChat(t)
 	alice := c.ssh("alice", nil)
 	alice.expect("alice joined")
-	ada := c.apron("ada")
+	ada, _ := c.signIn("ada")
 
 	heard := make(chan apron.Message, 10)
 	local := func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
@@ -1142,8 +1143,8 @@ func TestBot(t *testing.T) {
 	t.Cleanup(func() { echo.Close() })
 	alice.expect("echo joined")
 	u := echo.Identity()
-	if bot := membership(ada, "echo", true); bot["user_id"] != echo.UserID() || u.Name != "echo" {
-		t.Fatalf("the bot's user: %v, %+v", bot, u)
+	if bot := member(t, ada, "echo", true); bot.UserID != echo.UserID() || u.Name != "echo" {
+		t.Fatalf("the bot's user: %+v, %+v", bot, u)
 	}
 
 	alice.say("echo: hello")
@@ -1157,10 +1158,8 @@ func TestBot(t *testing.T) {
 		t.Fatalf("the bot heard %+v", m)
 	}
 	alice.expect("echo: you said hello")
-	reply := ada.expect(text("you said hello"))
-	replyTo, _ := params(reply)["reply_to"].(map[string]any)
-	if from(reply)["user_id"] != echo.UserID() || replyTo["message_id"] != fmt.Sprint(m.MessageID) {
-		t.Fatalf("the bot's reply: %v", reply)
+	if reply := expect(t, ada, said("you said hello")); reply.From.UserID != echo.UserID() || reply.ReplyTo.MessageID != m.MessageID {
+		t.Fatalf("the bot's reply: %+v", reply)
 	}
 
 	// A Local connection's commands are ssh-chat's, with their replies
@@ -1213,14 +1212,14 @@ func TestBot(t *testing.T) {
 func TestRateLimited(t *testing.T) {
 	c := newChat(t)
 	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(1, time.Minute) }
-	ada := c.apron("ada")
-	ada.ok("message", map[string]any{"body": map[string]any{"text": "one"}})
-	_, err := ada.call("message", map[string]any{"body": map[string]any{"text": "two"}})
+	ada, _ := c.signIn("ada")
+	post(t, ada, "one")
+	_, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: "two"}})
 	if !errors.Is(err, apron.ErrRetryAfter) {
 		t.Fatalf("over the limit: %v, want retry_after", err)
 	}
 	if delay, _, _ := apron.RetryDelay(err); delay != 3*time.Second {
-		t.Errorf("retry_after: %s, want 3s", err.Data)
+		t.Errorf("retry_after: %s (%v), want 3s", delay, err)
 	}
 }
 
