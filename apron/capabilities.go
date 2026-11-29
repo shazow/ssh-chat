@@ -169,7 +169,7 @@ func (g *Gateway) Status(_ context.Context, c *server.Conn, p apron.StatusParams
 	if p.RoomID != "" && p.RoomID != g.room {
 		return g.errOneRoom
 	}
-	if p.Mute.State != apron.MuteUnchanged {
+	if !p.Mute.IsZero() {
 		c.Notify(apron.StatusUpdate{RoomID: p.RoomID, Mute: p.Mute})
 	}
 	return nil
