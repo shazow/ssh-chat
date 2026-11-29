@@ -177,7 +177,7 @@ func (g *Gateway) syncLocked() {
 		if old, ok := g.log.known[member.User]; ok {
 			// A patch, which clears what was taken away, such as roles: []
 			// for a member who is no longer an op; nothing if unchanged.
-			g.server.PublishUser(server.UserChange{Old: old, New: u}, nil)
+			g.server.PublishUser(server.UserChange{Before: old, After: u}, nil)
 		}
 		known[member.User] = u
 		referenced[member.User] = true
@@ -254,7 +254,7 @@ func (g *Gateway) recordLocked(m message.Message, id apron.LogID) (apron.Record,
 		if membership := g.log.memberships[id]; membership != nil {
 			return apron.Record{LogID: id, Membership: membership}, true
 		}
-		return snapshot(apron.RoomNotice, apron.Body{Text: plain(m.Body())}, nil)
+		return snapshot(apron.RoomIdentity, apron.Body{Text: plain(m.Body())}, nil)
 	}
 	return apron.Record{}, false
 }
