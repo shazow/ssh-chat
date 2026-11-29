@@ -77,7 +77,7 @@ const DefaultRoom = "ssh-chat"
 const maxInputLength = 1024
 
 // statusAway is the status of a member who is /away.
-const statusAway = "away"
+const statusAway apron.Status = "away"
 
 // Config is what a Gateway serves.
 type Config struct {
@@ -260,7 +260,7 @@ func (g *Gateway) Hello(context.Context, *server.Conn) apron.ServerInfo {
 		Title: "ssh-chat",
 		Welcome: "Join as a guest, with the name you ask for. You chat with everyone " +
 			"connected over SSH too; `/help` lists the commands.",
-		Status: []string{statusAway},
+		Status: []apron.Status{statusAway},
 	}
 	if motd := g.host.Motd(); motd != "" {
 		info.Description = plain(motd)
