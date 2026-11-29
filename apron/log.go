@@ -198,6 +198,7 @@ func (g *Gateway) syncLocked() {
 		if !referenced[user] {
 			g.server.ForgetUser(id)
 			delete(g.userIDs, user)
+			delete(g.users, id)
 		}
 	}
 }
