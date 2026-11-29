@@ -253,7 +253,7 @@ var (
 	errDisconnected = apron.Denied("Disconnected from the chat")
 )
 
-func (g *Gateway) Hello(context.Context, *server.Conn) apron.ServerInfo {
+func (g *Gateway) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	info := apron.ServerInfo{
 		Auth:  []string{"guest"},
 		Agent: "ssh-chat/" + g.version,
@@ -331,7 +331,7 @@ func (g *Gateway) connected(ctx context.Context, c *server.Conn) error {
 	defer g.mu.Unlock()
 	you, others, err := g.signInLocked(user)
 	if err == nil {
-		c.SetUser(you)
+		c.SetIdentity(you)
 		c.Send(others...)
 	}
 	return err
