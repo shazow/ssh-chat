@@ -52,6 +52,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -577,45 +579,32 @@ func checkRate(s *session) error {
 // withNames returns a body's text with each mention written as the
 // member's name, which is how SSH users see one another.
 func (g *Gateway) withNames(body apron.Body) string {
-	text := body.Text
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, userID := range body.Mentions {
-		if user, ok := g.users[userID]; ok {
-			text = replaceMention(text, userID, user.Name())
+	return writeMentions(body.Text, func(userID string) (string, bool) {
+		if user := g.users[userID]; user != nil && slices.Contains(body.Mentions, userID) {
+			return user.Name(), true
 		}
-	}
-	return text
+		return "", false
+	})
 }
 
-// replaceMention writes each mention of userID in text, @ and the whole
-// user_id, as name: one within a longer ID, such as u10 for u1, or after
-// an ID's character, is another's (Appendix A.3).
-func replaceMention(text, userID, name string) string {
-	mention := "@" + userID
-	var b strings.Builder
-	from := 0
-	for {
-		i := strings.Index(text[from:], mention)
-		if i < 0 {
-			b.WriteString(text[from:])
-			return b.String()
-		}
-		start := from + i
-		end := start + len(mention)
-		b.WriteString(text[from:start])
-		if end < len(text) && isIDByte(text[end]) || start > 0 && isIDByte(text[start-1]) {
-			b.WriteString(mention)
-		} else {
-			b.WriteString(name)
-		}
-		from = end
-	}
-}
+// idRE matches a run of an ID's characters (Appendix A.3), which a
+// mention is matched as, whole: @u1 is not the start of @u10, nor of
+// @u1@u1.
+var idRE = regexp.MustCompile(`[A-Za-z0-9_.+@:-]+`)
 
-// isIDByte reports whether c can be part of an ID (Appendix A.3).
-func isIDByte(c byte) bool {
-	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("_.+@:-", c) >= 0
+// writeMentions writes each mention in text, @ and a whole user_id, as the
+// name that name gives it, and leaves the others as they are.
+func writeMentions(text string, name func(userID string) (string, bool)) string {
+	return idRE.ReplaceAllStringFunc(text, func(token string) string {
+		if userID, ok := strings.CutPrefix(token, "@"); ok {
+			if n, ok := name(userID); ok {
+				return n
+			}
+		}
+		return token
+	})
 }
 
 // barrier is a message that marks a place in a member's queue.
