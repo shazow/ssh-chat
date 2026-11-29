@@ -60,14 +60,33 @@ func (g *Gateway) membersLocked() []apron.CurrentUser {
 // Rooms (§4.2): the one room, whose members are everyone connected.
 
 func (g *Gateway) roomLocked() apron.Room {
-	return apron.Room{RoomID: g.room, LogID: g.roomLogID, Description: g.host.Topic()}
+	return apron.Room{RoomID: g.room, LogID: g.roomLogID, Description: g.topic}
+}
+
+// syncTopicLocked gives the room a new record when its topic changed, and
+// sends it to every connection as room_update updated (§4.2.3): a record
+// is the room's state at its log_id, which a change of its description
+// moves on. The host changes the topic without telling the gateway, which
+// so sees the change at its next sync.
+func (g *Gateway) syncTopicLocked() {
+	topic := g.host.Topic()
+	if topic == g.topic {
+		return
+	}
+	g.topic, g.roomLogID = topic, g.clock.Next()
+	log := g.logLocked()
+	view := apron.RoomView{Room: g.roomLocked(), LatestLogID: log.Latest, HistoryLogID: apron.At(log.Lower)}
+	if frame, err := apron.Encode(apron.RoomUpdate{Updated: []apron.RoomView{view}}); err == nil {
+		g.server.Broadcast(frame, nil)
+	}
 }
 
 func (g *Gateway) RoomList(_ context.Context, _ *server.Conn, p apron.RoomListParams, reply server.Reply[apron.RoomListResult]) error {
 	if p.RoomID != "" && p.RoomID != g.room {
 		return g.errOneRoom
 	}
-	if p.ParentRoomID != "" && p.ParentRoomID != g.room {
+	// room_id overrides parent_room_id (§4.2.1).
+	if p.RoomID == "" && p.ParentRoomID != "" && p.ParentRoomID != g.room {
 		return g.errOneRoom
 	}
 	g.mu.Lock()
@@ -83,8 +102,9 @@ func (g *Gateway) RoomList(_ context.Context, _ *server.Conn, p apron.RoomListPa
 		}
 		result.Users = room.Members
 	}
-	if p.ParentRoomID == "" {
-		// The room has no threads.
+	if p.RoomID != "" || p.ParentRoomID == "" {
+		// The room has no threads: it is listed unless the request asks
+		// for its threads alone.
 		result.Joined = append(result.Joined, room)
 	}
 	// Under g.mu, so that the room is as the notifications before the
