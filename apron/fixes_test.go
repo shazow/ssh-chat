@@ -17,17 +17,17 @@ import (
 // which it has none of, are listed for its parent.
 func TestRoomListRoomIDOverridesParent(t *testing.T) {
 	c := newChat(t)
-	ada := c.apron("ada")
+	ada, _ := c.signIn("ada")
 	ctx := within(t)
-	list, err := aprontest.Call[apron.RoomListResult](ctx, ada.c, "room_list", map[string]any{"room_id": DefaultRoom, "parent_room_id": "elsewhere"})
+	list, err := aprontest.Call[apron.RoomListResult](ctx, ada, "room_list", map[string]any{"room_id": DefaultRoom, "parent_room_id": "elsewhere"})
 	if err != nil || len(list.Joined) != 1 || list.Joined[0].RoomID != DefaultRoom {
 		t.Fatalf("room_id with another parent: %+v, %v", list, err)
 	}
-	list, err = aprontest.Call[apron.RoomListResult](ctx, ada.c, "room_list", map[string]any{"parent_room_id": DefaultRoom})
+	list, err = aprontest.Call[apron.RoomListResult](ctx, ada, "room_list", map[string]any{"parent_room_id": DefaultRoom})
 	if err != nil || len(list.Joined) != 0 {
 		t.Fatalf("the room's threads: %+v, %v", list, err)
 	}
-	if _, err := aprontest.Call[apron.RoomListResult](ctx, ada.c, "room_list", map[string]any{"parent_room_id": "elsewhere"}); !errors.Is(err, apron.ErrInvalidParams) {
+	if _, err := aprontest.Call[apron.RoomListResult](ctx, ada, "room_list", map[string]any{"parent_room_id": "elsewhere"}); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("another parent: %v", err)
 	}
 }
@@ -38,28 +38,28 @@ func TestRoomListRoomIDOverridesParent(t *testing.T) {
 func TestMessagePostedWholeOrRefused(t *testing.T) {
 	c := newChat(t)
 	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(3, time.Minute) }
-	ada := c.apron("ada")
+	ada, you := c.signIn("ada")
 	bob := c.ssh("bob", nil)
 	bob.expect("ada joined")
 	ctx := within(t)
 	long := strings.Repeat("x", maxInputLength+1)
-	if _, err := ada.c.Post(ctx, apron.MessageParams{Body: apron.Body{Text: "first\n" + long}}); !errors.Is(err, apron.ErrTooLarge) {
+	if _, err := ada.Post(ctx, apron.MessageParams{Body: apron.Body{Text: "first\n" + long}}); !errors.Is(err, apron.ErrTooLarge) {
 		t.Fatalf("a message with a line too long: %v", err)
 	}
-	if _, err := ada.c.Post(ctx, apron.MessageParams{Body: apron.Body{Text: "one\ntwo\nthree\nfour\nfive"}}); err != nil {
+	if _, err := ada.Post(ctx, apron.MessageParams{Body: apron.Body{Text: "one\ntwo\nthree\nfour\nfive"}}); err != nil {
 		t.Fatalf("five lines at a rate of three: %v", err)
 	}
 	for _, line := range []string{"one", "two", "three", "four", "five"} {
 		bob.expect(line)
 	}
 	// "first" was never posted: the room's history has the five lines only.
-	history, err := aprontest.Call[apron.HistoryResult](ctx, ada.c, "history", map[string]any{"room_id": DefaultRoom})
+	history, err := aprontest.Call[apron.HistoryResult](ctx, ada, "history", map[string]any{"room_id": DefaultRoom})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var texts []string
 	for _, m := range history.Messages {
-		if m.From.UserID == ada.you.UserID {
+		if m.From.UserID == you.UserID {
 			texts = append(texts, m.Body.Text)
 		}
 	}
@@ -73,18 +73,18 @@ func TestMessagePostedWholeOrRefused(t *testing.T) {
 // room's creation.
 func TestTopicChangeUpdatesRoom(t *testing.T) {
 	c := newChat(t)
-	ada := c.apron("ada")
+	ada, _ := c.signIn("ada")
 	ctx := within(t)
-	before, err := aprontest.Call[apron.RoomListResult](ctx, ada.c, "room_list", map[string]any{})
+	before, err := aprontest.Call[apron.RoomListResult](ctx, ada, "room_list", map[string]any{})
 	if err != nil || len(before.Joined) != 1 {
 		t.Fatalf("room_list: %+v, %v", before, err)
 	}
 	c.host.SetTopic("Deploys today")
 	// The gateway sees the change at its next sync, such as a message.
-	if _, err := ada.c.Post(ctx, apron.MessageParams{Body: apron.Body{Text: "hi"}}); err != nil {
+	if _, err := ada.Post(ctx, apron.MessageParams{Body: apron.Body{Text: "hi"}}); err != nil {
 		t.Fatal(err)
 	}
-	update, err := aprontest.Expect(ctx, ada.c, func(u apron.RoomUpdate) bool { return len(u.Updated) == 1 })
+	update, err := aprontest.Expect(ctx, ada, func(u apron.RoomUpdate) bool { return len(u.Updated) == 1 })
 	if err != nil {
 		t.Fatalf("no room_update: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestTopicChangeUpdatesRoom(t *testing.T) {
 	if room.Description != "Deploys today" || room.LogID <= before.Joined[0].LogID || room.HistoryLogID != before.Joined[0].HistoryLogID {
 		t.Fatalf("updated %+v, before %+v", room, before.Joined[0])
 	}
-	after, err := aprontest.Call[apron.RoomListResult](ctx, ada.c, "room_list", map[string]any{})
+	after, err := aprontest.Call[apron.RoomListResult](ctx, ada, "room_list", map[string]any{})
 	if err != nil || after.Joined[0].Description != "Deploys today" || after.Joined[0].LogID != room.LogID {
 		t.Fatalf("room_list after: %+v, %v", after, err)
 	}
