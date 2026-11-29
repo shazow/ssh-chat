@@ -106,7 +106,12 @@ type Gateway struct {
 	clock   server.Clock
 	ids     server.MessageIDs[msgKey]
 	// room is the room_id of ssh-chat's room, and errOneRoom the error of a
-	// request that names another.
+	// request that names another, which each room-scoped handler checks.
+	//
+	// TODO: investigate the trusted federation APIs (the apron recipe
+	// recipes/trusted_federation.md, ext:remote) as they land in apron:
+	// ssh-chat's room as one an Apron server mirrors, or a per-room bridge,
+	// could replace these checks and more of the gateway.
 	room       string
 	errOneRoom *apron.Error
 	// roomCreated is the log_id of the room's creation, where its history
