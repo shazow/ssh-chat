@@ -152,18 +152,6 @@ func (c *testChat) signIn(name string) (*aprontest.Client, apron.User) {
 	return client, you.User
 }
 
-// dialWebSocket connects an Apron client over the gateway's Handler, from
-// a real address, which has not signed in.
-func (c *testChat) dialWebSocket() *aprontest.Client {
-	c.t.Helper()
-	client, err := aprontest.Dial(within(c.t), c.wsURL)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	c.t.Cleanup(func() { client.Close() })
-	return client
-}
-
 // call sends a request and returns its result, failing on an error reply.
 func call[T any](t *testing.T, c *aprontest.Client, method string, params any) T {
 	t.Helper()
@@ -257,149 +245,6 @@ func roles(t *testing.T, c *aprontest.Client, role, userID string) string {
 	}
 	return sent(f, role)["roles"]
 }
-
-// apronUser is an Apron client.
-type apronUser struct {
-	t      *testing.T
-	c      *aprontest.Client
-	you    apron.User
-	nextID atomic.Int64
-}
-
-// dial connects an Apron client, which has not signed in.
-func (c *testChat) dial() *apronUser {
-	c.t.Helper()
-	client, err := aprontest.Dial(within(c.t), c.wsURL)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	c.t.Cleanup(func() { client.Close() })
-	return &apronUser{t: c.t, c: client}
-}
-
-// apron connects an Apron client and signs it in as a guest.
-func (c *testChat) apron(name string) *apronUser {
-	c.t.Helper()
-	u := c.dial()
-	if err := u.auth(name); err != nil {
-		c.t.Fatalf("auth as %s: %v", name, err)
-	}
-	return u
-}
-
-func (u *apronUser) auth(name string) error {
-	result, err := u.c.Auth(within(u.t), map[string]any{"scheme": "guest", "name": name})
-	if err != nil {
-		return err
-	}
-	u.you = result.You.User
-	return nil
-}
-
-// call sends a request and returns its result, or its error reply.
-func (u *apronUser) call(method string, params any) (map[string]any, *apron.Error) {
-	u.t.Helper()
-	raw, err := u.c.Call(within(u.t), method, params)
-	var e *apron.Error
-	if errors.As(err, &e) {
-		return nil, e
-	} else if err != nil {
-		u.t.Fatalf("%s: %v", method, err)
-	}
-	var result map[string]any
-	if err := json.Unmarshal(raw, &result); err != nil {
-		u.t.Fatalf("%s: %s: %v", method, raw, err)
-	}
-	return result, nil
-}
-
-// ok sends a request and returns its result, failing on an error reply.
-func (u *apronUser) ok(method string, params any) map[string]any {
-	u.t.Helper()
-	result, e := u.call(method, params)
-	if e != nil {
-		u.t.Fatalf("%s: %v", method, e)
-	}
-	return result
-}
-
-// send sends a request without waiting for its reply, and returns its id.
-func (u *apronUser) send(method string, params any) string {
-	u.t.Helper()
-	id := fmt.Sprintf("t%d", u.nextID.Add(1))
-	frame, _ := json.Marshal(map[string]any{"method": method, "id": id, "params": params})
-	if err := u.c.Send(within(u.t), frame); err != nil {
-		u.t.Fatal(err)
-	}
-	return id
-}
-
-// expect waits for the first frame that match accepts, as a JSON object,
-// and fails when the connection closes first. The frames before it stay
-// for later expects.
-func (u *apronUser) expect(match func(map[string]any) bool) map[string]any {
-	u.t.Helper()
-	f, err := u.c.Expect(within(u.t), func(f aprontest.Frame) bool { return match(object(f)) })
-	if err != nil {
-		u.t.Fatalf("no matching apron frame: %v", err)
-	}
-	return object(f)
-}
-
-func object(f aprontest.Frame) map[string]any {
-	var m map[string]any
-	_ = json.Unmarshal(f.Raw, &m)
-	return m
-}
-
-// text matches a message notification whose text contains want.
-func text(want string) func(map[string]any) bool {
-	return func(f map[string]any) bool {
-		if f["method"] != "message" {
-			return false
-		}
-		body, _ := params(f)["body"].(map[string]any)
-		s, _ := body["text"].(string)
-		return strings.Contains(s, want)
-	}
-}
-
-// userUpdate matches a user notification whose role ("you" or "new") is
-// of userID and has field.
-func userUpdate(role, userID, field string) func(map[string]any) bool {
-	return func(f map[string]any) bool {
-		u, _ := params(f)[role].(map[string]any)
-		_, has := u[field]
-		return f["method"] == "user" && u["user_id"] == userID && has
-	}
-}
-
-// membership waits for a room_update with a membership of the user named
-// name, and returns the user.
-func membership(u *apronUser, name string, joined bool) map[string]any {
-	u.t.Helper()
-	var user map[string]any
-	u.expect(func(f map[string]any) bool {
-		if f["method"] != "room_update" {
-			return false
-		}
-		for _, m := range params(f)["memberships"].([]any) {
-			for _, e := range m.(map[string]any)["members"].([]any) {
-				entry := e.(map[string]any)
-				who := entry["user"].(map[string]any)
-				if who["name"] == name && entry["joined"] == joined {
-					user = who
-					return true
-				}
-			}
-		}
-		return false
-	})
-	return user
-}
-
-func params(f map[string]any) map[string]any { p, _ := f["params"].(map[string]any); return p }
-func from(f map[string]any) map[string]any   { p, _ := params(f)["from"].(map[string]any); return p }
 
 func TestChatBothWays(t *testing.T) {
 	c := newChat(t)
@@ -532,7 +377,12 @@ func TestOpsAndPolicy(t *testing.T) {
 	// Banned by address: a new Apron client from it is refused. (A client
 	// in process has no address: this one comes over the WebSocket.)
 	c.auth.BanAddr(&net.TCPAddr{IP: net.ParseIP("127.0.0.1")}, time.Minute)
-	if _, err := c.dialWebSocket().Auth(within(t), guest("ada")); !errors.Is(err, apron.ErrDenied) {
+	banned, err := aprontest.Dial(within(t), c.wsURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer banned.Close()
+	if _, err := banned.Auth(within(t), guest("ada")); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("banned client signed in: %v", err)
 	}
 }
