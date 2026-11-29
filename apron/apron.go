@@ -165,9 +165,6 @@ func New(config Config) *Gateway {
 	g.roomLogID = g.clock.Next()
 	g.log.init()
 	checkOrigin := server.OriginPatterns(config.Origins...)
-	if slices.Contains(config.Origins, "*") {
-		checkOrigin = server.AnyOrigin
-	}
 	router := g.newRouter(g.host.Commands())
 	g.server = server.New(g, server.Config{
 		Messages:     g,
