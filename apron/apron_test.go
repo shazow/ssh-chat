@@ -452,14 +452,14 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("no change of op's status alone: %v", err)
 	}
-	you, err := ada.Me(within(t), apron.MeParams{Status: apron.To("away")})
+	you, err := ada.Me(within(t), apron.MeParams{Status: apron.To(statusAway)})
 	if err != nil || you.Status != "away" || you.Name != "ada" {
 		t.Fatalf("me status: %+v %v", you, err)
 	}
 	op.expect("ada has gone away")
 	// A status the server does not offer is not an error: the server
 	// keeps one it does (§4.5.1), here back from away.
-	if you, err := ada.Me(within(t), apron.MeParams{Status: apron.To("dnd")}); err != nil || you.Status != apron.StatusOnline {
+	if you, err := ada.Me(within(t), apron.MeParams{Status: apron.To(apron.StatusDND)}); err != nil || you.Status != apron.StatusOnline {
 		t.Fatalf("an unoffered status was kept: %+v %v", you, err)
 	}
 	// Mutes change nothing here, but are told back (§4.5.3).
