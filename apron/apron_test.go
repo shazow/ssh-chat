@@ -555,96 +555,98 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	op.expect("op joined")
 	op.say("said before anyone used Apron")
 
-	ada := c.apron("ada")
-	if !strings.Contains(fmt.Sprint(ada.ok("room_list", map[string]any{})), DefaultRoom) {
-		t.Fatal("room_list without the room")
+	ada, _ := c.signIn("ada")
+	all := call[apron.RoomListResult](t, ada, "room_list", apron.RoomListParams{})
+	if !slices.ContainsFunc(append(all.Joined, all.NotJoined...), func(r apron.RoomView) bool { return r.RoomID == DefaultRoom }) {
+		t.Fatalf("room_list without the room: %+v", all)
 	}
 
 	// The room lists everyone, SSH users too, with their roles and status.
-	list := ada.ok("room_list", map[string]any{"filter": "joined", "members": true})
-	joined := list["joined"].([]any)
-	room := joined[0].(map[string]any)
-	if len(joined) != 1 || room["room_id"] != DefaultRoom || room["latest_log_id"] == nil || room["history_log_id"] == nil {
-		t.Fatalf("room_list: %v", list)
+	list := call[apron.RoomListResult](t, ada, "room_list", apron.RoomListParams{Filter: apron.RoomsJoined, Members: true})
+	if len(list.Joined) != 1 || list.Joined[0].RoomID != DefaultRoom || list.Joined[0].LatestLogID == 0 || list.Joined[0].HistoryLogID.Or(0) == 0 {
+		t.Fatalf("room_list: %+v", list)
 	}
-	users := map[string]map[string]any{}
-	for _, u := range list["users"].([]any) {
-		users[u.(map[string]any)["name"].(string)] = u.(map[string]any)
+	users := map[string]apron.CurrentUser{}
+	for _, u := range list.Users {
+		users[u.Name] = u
 	}
-	if users["op"]["status"] != "online" || fmt.Sprint(users["op"]["roles"]) != "[op]" || users["ada"] == nil {
-		t.Fatalf("users: %v", users)
+	if users["op"].Status != apron.StatusOnline || !slices.Equal(users["op"].Roles, []string{"op"}) || users["ada"].UserID == "" {
+		t.Fatalf("users: %+v", users)
 	}
-	opID := users["op"]["user_id"].(string)
+	opID := users["op"].UserID
 
 	// History has what was said before ada came, with the same message_ids
 	// as live delivery.
 	op.say("said while ada is here")
-	live := ada.expect(text("said while ada is here"))
-	page := ada.ok("history", map[string]any{"room_id": DefaultRoom})
+	live := expect(t, ada, said("said while ada is here"))
+	page := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{RoomID: DefaultRoom})
 	var texts []string
-	for _, m := range page["messages"].([]any) {
-		msg := m.(map[string]any)
-		texts = append(texts, msg["body"].(map[string]any)["text"].(string))
-		if strings.Contains(fmt.Sprint(msg["body"]), "said while ada is here") && msg["message_id"] != params(live)["message_id"] {
-			t.Fatalf("history's message_id %v, live %v", msg["message_id"], params(live)["message_id"])
+	for _, m := range page.Messages {
+		texts = append(texts, m.Body.Text)
+		if strings.Contains(m.Body.Text, "said while ada is here") && m.MessageID != live.MessageID {
+			t.Fatalf("history's message_id %v, live %v", m.MessageID, live.MessageID)
 		}
 	}
-	if !strings.Contains(strings.Join(texts, "|"), "said before anyone used Apron") || len(page["memberships"].([]any)) < 2 {
-		t.Fatalf("history: %v", page)
+	if !strings.Contains(strings.Join(texts, "|"), "said before anyone used Apron") || len(page.Memberships) < 2 {
+		t.Fatalf("history: %+v", page)
 	}
 
-	// Away is a status, both ways; a change carries what changed.
+	// Away is a status, both ways; a change carries what changed, and
+	// leaves out the name.
 	op.say("/away lunch")
-	ada.expect(func(f map[string]any) bool {
-		u, _ := params(f)["new"].(map[string]any)
-		return userUpdate("new", opID, "status")(f) && u["status"] == "away" && u["name"] == nil
-	})
-	you := ada.ok("me", map[string]any{"status": "away"})["you"].(map[string]any)
-	if you["status"] != "away" || you["name"] != "ada" {
-		t.Fatalf("me status: %v", you)
+	if _, err := ada.Expect(within(t), func(f aprontest.Frame) bool {
+		u := sent(f, "new")
+		_, named := u["name"]
+		return u["user_id"] == strconv.Quote(opID) && u["status"] == `"away"` && !named
+	}); err != nil {
+		t.Fatalf("no change of op's status alone: %v", err)
+	}
+	you, err := ada.Me(within(t), apron.MeParams{Status: apron.To("away")})
+	if err != nil || you.Status != "away" || you.Name != "ada" {
+		t.Fatalf("me status: %+v %v", you, err)
 	}
 	op.expect("ada has gone away")
 	// A status the server does not offer is not an error: the server
 	// keeps one it does (§4.5.1), here back from away.
-	if you := ada.ok("me", map[string]any{"status": "dnd"})["you"].(map[string]any); you["status"] != "online" {
-		t.Fatalf("an unoffered status was kept: %v", you)
+	if you, err := ada.Me(within(t), apron.MeParams{Status: apron.To("dnd")}); err != nil || you.Status != apron.StatusOnline {
+		t.Fatalf("an unoffered status was kept: %+v %v", you, err)
 	}
 	// Mutes change nothing here, but are told back (§4.5.3).
-	ada.ok("status", map[string]any{"mute": true})
-	if mute := ada.expect(func(f map[string]any) bool { return f["method"] == "status" }); params(mute)["mute"] != true {
-		t.Fatalf("status: %v", mute)
+	call[apron.OK](t, ada, "status", map[string]any{"mute": true})
+	if mute := expect[apron.StatusUpdate](t, ada, nil); mute.Mute != (apron.Mute{State: apron.Muted}) {
+		t.Fatalf("status: %+v", mute)
 	}
 
 	// room_leave of another user is /kick, for ops only.
 	bob := c.ssh("bob", nil)
 	bob.expect("bob joined")
-	bobUser := membership(ada, "bob", true)
-	if _, e := ada.call("room_leave", map[string]any{"room_id": DefaultRoom, "user_id": bobUser["user_id"]}); !errors.Is(e, apron.ErrDenied) {
-		t.Fatalf("a non-op removed someone: %v", e)
+	kick := apron.RoomLeaveParams{RoomID: DefaultRoom, UserID: member(t, ada, "bob", true).UserID}
+	if _, err := ada.Call(within(t), "room_leave", kick); !errors.Is(err, apron.ErrDenied) {
+		t.Fatalf("a non-op removed someone: %v", err)
 	}
 	time.Sleep(3 * time.Second) // ssh-chat lets an SSH user say three lines in three seconds.
 	op.say("/op ada")
-	ada.expect(text("Made op"))
-	ada.ok("room_leave", map[string]any{"room_id": DefaultRoom, "user_id": bobUser["user_id"]})
+	expect(t, ada, said("Made op"))
+	call[apron.OK](t, ada, "room_leave", kick)
 	op.expect("bob was kicked by ada")
-	membership(ada, "bob", false)
+	member(t, ada, "bob", false)
 
 	// One room: creating others is refused; leaving it is disconnecting.
-	for method, p := range map[string]map[string]any{
-		"room_set":   {"title": "another"},
-		"room_leave": {"room_id": DefaultRoom},
+	for method, p := range map[string]any{
+		"room_set":   map[string]any{"title": "another"},
+		"room_leave": apron.RoomLeaveParams{RoomID: DefaultRoom},
 	} {
-		if _, e := ada.call(method, p); !errors.Is(e, apron.ErrDenied) {
-			t.Errorf("%s: %v", method, e)
+		if _, err := ada.Call(within(t), method, p); !errors.Is(err, apron.ErrDenied) {
+			t.Errorf("%s: %v", method, err)
 		}
 	}
-	if _, e := ada.call("room_set", map[string]any{"private": true}); !errors.Is(e, apron.ErrUnsupported) {
-		t.Errorf("private room_set: %v", e)
+	if _, err := ada.Call(within(t), "room_set", map[string]any{"private": true}); !errors.Is(err, apron.ErrUnsupported) {
+		t.Errorf("private room_set: %v", err)
 	}
-	if _, e := ada.call("room_join", map[string]any{"room_id": "elsewhere"}); !errors.Is(e, apron.ErrInvalidParams) {
-		t.Errorf("room_join of another room: %v", e)
+	if _, err := ada.Call(within(t), "room_join", apron.RoomJoinParams{RoomID: "elsewhere"}); !errors.Is(err, apron.ErrInvalidParams) {
+		t.Errorf("room_join of another room: %v", err)
 	}
-	ada.ok("room_join", map[string]any{"room_id": DefaultRoom})
+	call[apron.OK](t, ada, "room_join", apron.RoomJoinParams{RoomID: DefaultRoom})
 }
 
 func TestJoinsWhileNobodyIsConnectedOverApron(t *testing.T) {
@@ -655,95 +657,88 @@ func TestJoinsWhileNobodyIsConnectedOverApron(t *testing.T) {
 	alice := c.ssh("alice", nil)
 	alice.expect("alice joined")
 	time.Sleep(2 * watchInterval)
-	ada := c.apron("ada")
-	page := ada.ok("history", map[string]any{})
+	ada, _ := c.signIn("ada")
+	page := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{})
 	var joined []string
-	for _, m := range page["memberships"].([]any) {
-		for _, e := range m.(map[string]any)["members"].([]any) {
-			joined = append(joined, e.(map[string]any)["user"].(map[string]any)["name"].(string))
+	for _, m := range page.Memberships {
+		for _, e := range m.Members {
+			joined = append(joined, e.User.Name)
 		}
 	}
-	if fmt.Sprint(joined) != "[bob alice ada]" {
-		t.Fatalf("memberships: %v (history %v)", joined, page)
+	if !slices.Equal(joined, []string{"bob", "alice", "ada"}) {
+		t.Fatalf("memberships: %v (history %+v)", joined, page)
 	}
-	messages, _ := page["messages"].([]any)
-	for _, m := range messages {
-		if strings.Contains(fmt.Sprint(m), "joined") {
-			t.Fatalf("a join as a message: %v", m)
+	for _, m := range page.Messages {
+		if strings.Contains(m.Body.Text, "joined") {
+			t.Fatalf("a join as a message: %+v", m)
 		}
 	}
 }
 
 // logIDs returns the log_ids of a history result's records, in order.
-func logIDs(page map[string]any) []string {
-	var ids []string
-	for _, kind := range []string{"rooms", "messages", "memberships", "reactions"} {
-		records, _ := page[kind].([]any)
-		for _, r := range records {
-			ids = append(ids, r.(map[string]any)["log_id"].(string))
-		}
+func logIDs(page apron.HistoryResult) []apron.LogID {
+	var ids []apron.LogID
+	for _, r := range page.Rooms {
+		ids = append(ids, r.LogID)
 	}
-	slices.SortFunc(ids, compareLogIDs)
+	for _, m := range page.Messages {
+		ids = append(ids, m.LogID)
+	}
+	for _, m := range page.Memberships {
+		ids = append(ids, m.LogID)
+	}
+	for _, r := range page.Reactions {
+		ids = append(ids, r.LogID)
+	}
+	slices.Sort(ids)
 	return ids
-}
-
-// compareLogIDs compares two log_ids as numbers.
-func compareLogIDs(a, b string) int {
-	if len(a) != len(b) {
-		return len(a) - len(b)
-	}
-	return strings.Compare(a, b)
 }
 
 func TestHistoryFollowsTheBuffer(t *testing.T) {
 	c := newChat(t)
-	ada := c.apron("ada")
-	first := ada.ok("history", map[string]any{})
-	lower := first["history_log_id"].(string)
+	ada, _ := c.signIn("ada")
+	lower := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{}).HistoryLogID
 	for i := range 25 {
-		ada.ok("message", map[string]any{"body": map[string]any{"text": fmt.Sprintf("line %d", i)}})
+		post(t, ada, fmt.Sprintf("line %d", i))
 	}
-	page := ada.ok("history", map[string]any{"limit": 5})
-	if !page["more"].(bool) || len(logIDs(page)) != 5 {
-		t.Fatalf("a limited page: %v", page)
+	page := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{Limit: 5})
+	if !page.More || len(logIDs(page)) != 5 {
+		t.Fatalf("a limited page: %+v", page)
 	}
-	full := ada.ok("history", map[string]any{})
-	messages := full["messages"].([]any)
-	newLower := full["history_log_id"].(string)
-	if compareLogIDs(newLower, lower) <= 0 || full["first_log_id"] != newLower || len(messages) != 20 {
-		t.Fatalf("the log follows ssh-chat's 20-message buffer: lower %s -> %s, first %v, %d messages", lower, newLower, full["first_log_id"], len(messages))
+	full := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{})
+	newLower := full.HistoryLogID
+	if newLower <= lower || full.FirstLogID != newLower || len(full.Messages) != 20 {
+		t.Fatalf("the log follows ssh-chat's 20-message buffer: lower %s -> %s, first %s, %d messages", lower, newLower, full.FirstLogID, len(full.Messages))
 	}
-	last := messages[len(messages)-1].(map[string]any)
-	if last["body"].(map[string]any)["text"] != "line 24" || compareLogIDs(full["latest_log_id"].(string), last["log_id"].(string)) < 0 {
-		t.Fatalf("latest: %v %v", full["latest_log_id"], last)
+	last := full.Messages[len(full.Messages)-1]
+	if last.Body.Text != "line 24" || full.LatestLogID < last.LogID {
+		t.Fatalf("latest: %s %+v", full.LatestLogID, last)
 	}
 
 	// Paging forward from the start, a few records at a time, gives the
 	// whole log once, in order, as one page does.
-	var paged []string
-	after := newLower
+	var paged []apron.LogID
+	p := apron.HistoryParams{After: apron.At(newLower), Limit: 3}
 	for {
-		next := ada.ok("history", map[string]any{"after": after, "limit": 3})
+		next := call[apron.HistoryResult](t, ada, "history", p)
 		ids := logIDs(next)
 		if len(ids) == 0 {
 			break
 		}
-		if next["first_log_id"] != ids[0] || next["last_log_id"] != ids[len(ids)-1] || next["history_log_id"] != newLower {
-			t.Fatalf("forward: %v", next)
+		if next.FirstLogID != ids[0] || next.LastLogID != ids[len(ids)-1] || next.HistoryLogID != newLower {
+			t.Fatalf("forward: %+v", next)
 		}
 		paged = append(paged, ids...)
-		if !next["more"].(bool) {
+		var more bool
+		if p, more = p.Next(next); !more {
 			break
 		}
-		var n int64
-		fmt.Sscan(ids[len(ids)-1], &n)
-		after = fmt.Sprint(n + 1)
 	}
 	if want := logIDs(full); !slices.Equal(paged, want) {
 		t.Fatalf("paged %v, one page %v", paged, want)
 	}
 	for i := 1; i < len(paged); i++ {
-		if compareLogIDs(paged[i-1], paged[i]) >= 0 {
+		if paged[i-1] >= paged[i] {
 			t.Fatalf("log_ids out of order or repeated: %v", paged)
 		}
 	}
@@ -755,43 +750,41 @@ func TestHistoryKeepsMembersAsTheBufferDrops(t *testing.T) {
 	c := newChat(t)
 	bob := c.ssh("bob", nil)
 	bob.expect("bob joined")
-	ada := c.apron("ada")
-	membership(ada, "ada", true)
+	ada, _ := c.signIn("ada")
+	member(t, ada, "ada", true)
 	for i := range 25 {
-		ada.ok("message", map[string]any{"body": map[string]any{"text": fmt.Sprintf("line %d", i)}})
+		post(t, ada, fmt.Sprintf("line %d", i))
 	}
-	full := ada.ok("history", map[string]any{})
-	lower := full["history_log_id"].(string)
-	memberships, _ := full["memberships"].([]any)
-	if len(memberships) != 1 {
-		t.Fatalf("memberships after the joins left the buffer: %v", memberships)
+	full := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{})
+	lower := full.HistoryLogID
+	if len(full.Memberships) != 1 {
+		t.Fatalf("memberships after the joins left the buffer: %+v", full.Memberships)
 	}
-	record := memberships[0].(map[string]any)
+	record := full.Memberships[0]
 	var names []string
-	for _, e := range record["members"].([]any) {
-		entry := e.(map[string]any)
-		if entry["joined"] != true {
-			t.Fatalf("a member not joined: %v", record)
+	for _, e := range record.Members {
+		if !e.Joined {
+			t.Fatalf("a member not joined: %+v", record)
 		}
-		names = append(names, entry["user"].(map[string]any)["name"].(string))
+		names = append(names, e.User.Name)
 	}
 	slices.Sort(names)
-	if fmt.Sprint(names) != "[ada bob]" || compareLogIDs(record["log_id"].(string), lower) < 0 {
-		t.Fatalf("membership record %v, history_log_id %s", record, lower)
+	if !slices.Equal(names, []string{"ada", "bob"}) || record.LogID < lower {
+		t.Fatalf("membership record %+v, history_log_id %s", record, lower)
 	}
 
 	// The record stays in the log as long as it is newer than the
 	// buffer's oldest, and the bound never moves back; once the buffer
 	// passes it, another takes its place.
 	for i := range 25 {
-		ada.ok("message", map[string]any{"body": map[string]any{"text": fmt.Sprintf("more %d", i)}})
-		page := ada.ok("history", map[string]any{})
-		if compareLogIDs(page["history_log_id"].(string), lower) < 0 {
-			t.Fatalf("history_log_id moved back: %s -> %v", lower, page["history_log_id"])
+		post(t, ada, fmt.Sprintf("more %d", i))
+		page := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{})
+		if page.HistoryLogID < lower {
+			t.Fatalf("history_log_id moved back: %s -> %s", lower, page.HistoryLogID)
 		}
-		lower = page["history_log_id"].(string)
-		if m, _ := page["memberships"].([]any); len(m) == 0 {
-			t.Fatalf("no membership record after %d more lines: %v", i+1, page)
+		lower = page.HistoryLogID
+		if len(page.Memberships) == 0 {
+			t.Fatalf("no membership record after %d more lines: %+v", i+1, page)
 		}
 	}
 }
@@ -800,24 +793,23 @@ func TestRenameKeepsMessageIDs(t *testing.T) {
 	c := newChat(t)
 	alice := c.ssh("alice", nil)
 	alice.expect("alice joined")
-	ada := c.apron("ada")
+	ada, _ := c.signIn("ada")
 	alice.say("before the rename")
-	live := ada.expect(text("before the rename"))
+	live := expect(t, ada, said("before the rename"))
 	alice.say("/nick alicia")
-	ada.expect(text("alice is now known as alicia"))
-	page := ada.ok("history", map[string]any{})
+	expect(t, ada, said("alice is now known as alicia"))
+	page := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{})
 	found := 0
-	for _, m := range page["messages"].([]any) {
-		msg := m.(map[string]any)
-		if strings.Contains(fmt.Sprint(msg["body"]), "before the rename") {
+	for _, m := range page.Messages {
+		if strings.Contains(m.Body.Text, "before the rename") {
 			found++
-			if msg["message_id"] != params(live)["message_id"] {
-				t.Fatalf("the message's id changed with its sender's name: %v, live %v", msg["message_id"], params(live)["message_id"])
+			if m.MessageID != live.MessageID {
+				t.Fatalf("the message's id changed with its sender's name: %v, live %v", m.MessageID, live.MessageID)
 			}
 		}
 	}
 	if found != 1 {
-		t.Fatalf("%d copies of the message in history: %v", found, page)
+		t.Fatalf("%d copies of the message in history: %+v", found, page)
 	}
 }
 
