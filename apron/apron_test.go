@@ -1013,31 +1013,30 @@ func TestBot(t *testing.T) {
 	}
 
 	// A Local connection's commands are ssh-chat's, with their replies
-	// before the result; ssh-chat knows it as a local Apron client.
-	var notices []string
-	got := make(chan string, 10)
-	probe, err := c.gateway.Server().Local(server.LocalOptions{
-		User: apron.User{UserID: "probe", Name: "probe"},
-		OnFrame: func(f apron.Frame) {
-			var n struct {
-				Params apron.Message `json:"params"`
-			}
-			if json.Unmarshal(f, &n) == nil && n.Params.From.UserID == apron.PrivateIdentity.UserID {
-				got <- n.Params.Body.Text
+	// before the result; ssh-chat knows it as a local Apron client. A bot
+	// is handed them on a goroutine of its own, maybe after the result.
+	notices := make(chan string, 10)
+	probe, err := bot.Start(func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
+		return c.gateway.Server().Local(server.LocalOptions{User: apron.User{UserID: "probe", Name: "probe"}, OnFrame: onFrame})
+	}, bot.Options{
+		OnMessage: func(_ context.Context, _ *bot.Bot, m apron.Message) {
+			if m.From.UserID == apron.PrivateIdentity.UserID {
+				notices <- m.Body.Text
 			}
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := probe.Call(within(t), "command", apron.CommandParams{Body: apron.Body{Text: "/whois echo"}}); err != nil {
+	if _, err := probe.Command(within(t), apron.CommandParams{Body: apron.Body{Text: "/whois echo"}}); err != nil {
 		t.Fatal(err)
 	}
-	for len(got) > 0 {
-		notices = append(notices, <-got)
-	}
-	if !strings.Contains(strings.Join(notices, "\n"), "apron local") {
-		t.Fatalf("/whois echo: %q", notices)
+	for whois := ""; !strings.Contains(whois, "apron local"); {
+		select {
+		case whois = <-notices:
+		case <-within(t).Done():
+			t.Fatal("/whois echo: no notice of a local Apron client")
+		}
 	}
 	probe.Close()
 
