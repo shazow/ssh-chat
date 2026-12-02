@@ -32,6 +32,29 @@ func TestRoomListRoomIDOverridesParent(t *testing.T) {
 	}
 }
 
+// room_list's users are those of the rooms it lists (§4.2.1): none for the
+// room's threads, which it has none of, nor for rooms not joined, which
+// every connection has joined.
+func TestRoomListUsersOfTheRoomsListed(t *testing.T) {
+	c := newChat(t)
+	ada, _ := c.signIn("ada")
+	ctx := within(t)
+	for _, params := range []map[string]any{
+		{"parent_room_id": DefaultRoom, "members": true},
+		{"filter": "not_joined", "members": true},
+		{"room_id": DefaultRoom, "filter": "not_joined", "members": true},
+	} {
+		list, err := aprontest.Call[apron.RoomListResult](ctx, ada, "room_list", params)
+		if err != nil || len(list.Joined) != 0 || len(list.NotJoined) != 0 || len(list.Users) != 0 {
+			t.Fatalf("%v: %+v, %v", params, list, err)
+		}
+	}
+	list, err := aprontest.Call[apron.RoomListResult](ctx, ada, "room_list", map[string]any{"members": true})
+	if err != nil || len(list.Joined) != 1 || len(list.Users) != 1 {
+		t.Fatalf("the room with its members: %+v, %v", list, err)
+	}
+}
+
 // A message of several lines is posted whole or refused: a line too long
 // refuses it before any is posted, and it counts once against the rate,
 // so one of more lines than the rate allows at once is posted.

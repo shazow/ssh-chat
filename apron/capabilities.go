@@ -63,6 +63,13 @@ func (g *Gateway) roomLocked() apron.Room {
 	return apron.Room{RoomID: g.room, LogID: g.roomLogID, Description: g.topic}
 }
 
+// roomViewLocked returns the room's record with its delivery fields
+// (§4.3.3), as room_list and room_update carry it.
+func (g *Gateway) roomViewLocked() apron.RoomView {
+	log := g.logLocked()
+	return apron.RoomView{Room: g.roomLocked(), LatestLogID: log.Latest, HistoryLogID: apron.At(log.Lower)}
+}
+
 // syncTopicLocked gives the room a new record when its topic changed, and
 // sends it to every connection as room_update updated (§4.2.3): a record
 // is the room's state at its log_id, which a change of its description
@@ -74,9 +81,7 @@ func (g *Gateway) syncTopicLocked() {
 		return
 	}
 	g.topic, g.roomLogID = topic, g.clock.Next()
-	log := g.logLocked()
-	view := apron.RoomView{Room: g.roomLocked(), LatestLogID: log.Latest, HistoryLogID: apron.At(log.Lower)}
-	if frame, err := apron.Encode(apron.RoomUpdate{Updated: []apron.RoomView{view}}); err == nil {
+	if frame, err := apron.Encode(apron.RoomUpdate{Updated: []apron.RoomView{g.roomViewLocked()}}); err == nil {
 		g.server.Broadcast(frame, nil)
 	}
 }
@@ -92,20 +97,22 @@ func (g *Gateway) RoomList(_ context.Context, _ *server.Conn, p apron.RoomListPa
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.syncLocked()
-	log := g.logLocked()
-	room := apron.RoomView{Room: g.roomLocked(), LatestLogID: log.Latest, HistoryLogID: apron.At(log.Lower)}
-	result := apron.RoomListResult{Joined: []apron.RoomView{}}
-	if p.Members {
-		room.Members = g.membersLocked()
-		if p.UserID != "" {
-			room.Members = slices.DeleteFunc(room.Members, func(u apron.CurrentUser) bool { return u.UserID != p.UserID })
+	// Send makes the result what the filter asks for: the arrays it asks
+	// for, empty too, and members only with members.
+	var result apron.RoomListResult
+	// Every connection has joined the room, which has no threads: it is
+	// listed unless the request asks for rooms not joined, or for its
+	// threads alone; and users are those of the rooms listed.
+	if p.Filter != apron.RoomsNotJoined && (p.RoomID != "" || p.ParentRoomID == "") {
+		room := g.roomViewLocked()
+		if p.Members {
+			room.Members = g.membersLocked()
+			if p.UserID != "" {
+				room.Members = slices.DeleteFunc(room.Members, func(u apron.CurrentUser) bool { return u.UserID != p.UserID })
+			}
+			result.Users = room.Members
 		}
-		result.Users = room.Members
-	}
-	if p.RoomID != "" || p.ParentRoomID == "" {
-		// The room has no threads: it is listed unless the request asks
-		// for its threads alone.
-		result.Joined = append(result.Joined, room)
+		result.Joined = []apron.RoomView{room}
 	}
 	// Under g.mu, so that the room is as the notifications before the
 	// result left it, and those after it change it (§1).
