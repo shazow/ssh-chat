@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -215,35 +214,21 @@ func member(t *testing.T, c *aprontest.Client, name string, joined bool) apron.U
 	return user
 }
 
-// sent returns the fields of a user notification's object as role, "you"
-// or "new", each as it was sent, or nil for a frame of another method: for
-// a check of what a change carries, where a field left out, null, and
-// empty differ (§3.3.1).
-func sent(f aprontest.Frame, role string) map[string]string {
-	var params, user map[string]json.RawMessage
-	if f.Method != "user" || json.Unmarshal(f.Params, &params) != nil || json.Unmarshal(params[role], &user) != nil {
-		return nil
-	}
-	fields := make(map[string]string, len(user))
-	for k, v := range user {
-		fields[k] = string(v)
-	}
-	return fields
-}
-
-// roles waits for a user notification of userID's roles, as role ("you" or
-// "new"), and returns them as they were sent.
-func roles(t *testing.T, c *aprontest.Client, role, userID string) string {
+// roles waits for a user notification that carries userID's roles, as
+// role, "you" or "new", and returns them: [] for roles taken away, which a
+// decoded object names in Cleared (§3.3.1).
+func roles(t *testing.T, c *aprontest.Client, role, userID string) []string {
 	t.Helper()
-	f, err := c.Expect(within(t), func(f aprontest.Frame) bool {
-		u := sent(f, role)
-		_, has := u["roles"]
-		return u["user_id"] == strconv.Quote(userID) && has
+	var got []string
+	expect(t, c, func(u apron.UserUpdate) bool {
+		user := u.New
+		if role == "you" {
+			user = u.You
+		}
+		got = user.Roles
+		return user.UserID == userID && (len(got) > 0 || slices.Contains(user.Cleared, "roles"))
 	})
-	if err != nil {
-		t.Fatalf("no user notification of %s's roles as %s: %v", userID, role, err)
-	}
-	return sent(f, role)["roles"]
+	return got
 }
 
 func TestChatBothWays(t *testing.T) {
@@ -445,13 +430,9 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	// Away is a status, both ways; a change carries what changed, and
 	// leaves out the name.
 	op.say("/away lunch")
-	if _, err := ada.Expect(within(t), func(f aprontest.Frame) bool {
-		u := sent(f, "new")
-		_, named := u["name"]
-		return u["user_id"] == strconv.Quote(opID) && u["status"] == `"away"` && !named
-	}); err != nil {
-		t.Fatalf("no change of op's status alone: %v", err)
-	}
+	expect(t, ada, func(u apron.UserUpdate) bool {
+		return u.New.UserID == opID && u.New.Status == statusAway && u.New.Name == "" && !slices.Contains(u.New.Cleared, "name")
+	})
 	you, err := ada.Me(within(t), apron.MeParams{Status: apron.To(statusAway)})
 	if err != nil || you.Status != "away" || you.Name != "ada" {
 		t.Fatalf("me status: %+v %v", you, err)
@@ -680,13 +661,13 @@ func TestOpRemovalReachesClients(t *testing.T) {
 
 	op.say("/op ada")
 	expect(t, ada, said("Made op"))
-	if you, others := roles(t, ada, "you", adaUser.UserID), roles(t, bea, "new", adaUser.UserID); you != `["op"]` || others != `["op"]` {
+	if you, others := roles(t, ada, "you", adaUser.UserID), roles(t, bea, "new", adaUser.UserID); !slices.Equal(you, []string{"op"}) || !slices.Equal(others, []string{"op"}) {
 		t.Fatalf("op: you %s, others %s", you, others)
 	}
 	op.say("/op ada remove")
 	expect(t, ada, said("Removed op"))
-	for _, got := range []string{roles(t, ada, "you", adaUser.UserID), roles(t, bea, "new", adaUser.UserID)} {
-		if got != "[]" {
+	for _, got := range [][]string{roles(t, ada, "you", adaUser.UserID), roles(t, bea, "new", adaUser.UserID)} {
+		if len(got) != 0 {
 			t.Fatalf("op taken away: roles %s, not []", got)
 		}
 	}
@@ -782,7 +763,7 @@ func TestSignInSeesChangesMadeDuringAuth(t *testing.T) {
 	if !slices.Equal(opUser.Roles, []string{"op"}) {
 		t.Fatalf("op as of the sign-in: %+v", opUser)
 	}
-	if update := roles(t, ada, "new", opUser.UserID); update != "[]" {
+	if update := roles(t, ada, "new", opUser.UserID); len(update) != 0 {
 		t.Fatalf("the change made during auth: roles %s", update)
 	}
 }
