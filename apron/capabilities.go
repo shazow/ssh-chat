@@ -28,7 +28,13 @@ func (g *Gateway) userIDLocked(user *message.User) string {
 // userByIDLocked returns the user with a user_id, or nil.
 func (g *Gateway) userByIDLocked(userID string) *message.User { return g.users[userID] }
 
-// userLocked returns a member's complete current user object (§3.3.1).
+// published are the profile fields the gateway publishes of a member
+// (userLocked), which a complete user object carries, those the member has
+// empty too, such as roles: [] for a member who is no op (§3.3.1).
+var published = []string{"name", "roles", "status"}
+
+// userLocked returns a member's current user object (§3.3.1), with every
+// field the gateway publishes: complete once made so (User.CompleteWith).
 func (g *Gateway) userLocked(user *message.User) apron.User {
 	u := apron.User{UserID: g.userIDLocked(user), Name: user.Name(), Status: apron.StatusOnline}
 	if away, _, _ := user.GetAway(); away {
@@ -51,7 +57,7 @@ func (g *Gateway) membersLocked() []apron.CurrentUser {
 	users := []apron.CurrentUser{}
 	for _, member := range g.roomMembers() {
 		if u, ok := g.log.known[member.User]; ok {
-			users = append(users, apron.CurrentUser{User: u})
+			users = append(users, u.CompleteWith(apron.User{}, published...))
 		}
 	}
 	return users

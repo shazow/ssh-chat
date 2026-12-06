@@ -291,7 +291,7 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p apron.AuthParams, 
 	g.mu.Lock()
 	you, others, err := g.signInLocked(user)
 	if err == nil {
-		err = reply.Send(apron.AuthResult{You: apron.CurrentUser{User: you}}, others...)
+		err = reply.Send(apron.AuthResult{You: you.CompleteWith(apron.User{}, published...)}, others...)
 	}
 	g.mu.Unlock()
 	if g.afterAuth != nil {
@@ -542,7 +542,7 @@ func (g *Gateway) Me(ctx context.Context, c *server.Conn, p apron.MeParams, repl
 		return errDisconnected
 	}
 	// The complete object, with what the request cleared (§3.3.2).
-	return reply.Send(you.Complete(before))
+	return reply.Send(you.CompleteWith(before, published...))
 }
 
 // check applies ssh-chat's limits on input.
