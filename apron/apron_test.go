@@ -55,7 +55,9 @@ func newChat(t *testing.T, origins ...string) *testChat {
 	}
 	host := sshchat.NewHost(listener, auth)
 	go host.Serve()
-	gateway := New(Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: "test", Origins: origins})
+	// The watch runs often, so that a test sees a change it alone notices,
+	// such as of a member's op, soon.
+	gateway := New(Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: "test", Origins: origins, watchInterval: 10 * time.Millisecond})
 	gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(100, time.Second) }
 	web := httptest.NewServer(gateway.Handler())
 	t.Cleanup(func() {
@@ -458,8 +460,10 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	if _, err := ada.Call(within(t), "room_leave", kick); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("a non-op removed someone: %v", err)
 	}
-	time.Sleep(3 * time.Second) // ssh-chat lets an SSH user say three lines in three seconds.
-	op.say("/op ada")
+	// The op's fourth line in three seconds, which ssh-chat's SSH input
+	// limit would refuse, runs as if typed, past the limit.
+	opMember, _ := c.host.MemberByID("op")
+	c.host.HandleMsg(message.ParseInput("/op ada", opMember.User))
 	expect(t, ada, said("Made op"))
 	call[apron.OK](t, ada, "room_leave", kick)
 	op.expect("bob was kicked by ada")
@@ -486,14 +490,37 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	call[apron.OK](t, ada, "room_join", apron.RoomJoinParams{RoomID: DefaultRoom})
 }
 
+// watched waits until the gateway has recorded the join of the member
+// named name, as its watch does while nobody is connected over Apron.
+func (c *testChat) watched(name string) {
+	c.t.Helper()
+	ctx := within(c.t)
+	for {
+		c.gateway.mu.Lock()
+		seen := false
+		for _, m := range c.gateway.log.memberships {
+			seen = seen || m.Members[0].Joined && m.Members[0].User.Name == name
+		}
+		c.gateway.mu.Unlock()
+		if seen {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			c.t.Fatalf("the gateway never saw %s join", name)
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
 func TestJoinsWhileNobodyIsConnectedOverApron(t *testing.T) {
 	c := newChat(t)
 	bob := c.ssh("bob", nil)
 	bob.expect("bob joined")
-	time.Sleep(2 * watchInterval)
+	c.watched("bob")
 	alice := c.ssh("alice", nil)
 	alice.expect("alice joined")
-	time.Sleep(2 * watchInterval)
+	c.watched("alice")
 	ada, _ := c.signIn("ada")
 	page := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{})
 	var joined []string
