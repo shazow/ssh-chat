@@ -39,9 +39,7 @@
 // when the name is taken, with a user_id of the gateway's own, which the
 // server tells it of (Bot.Identity); its Data is the gateway's.
 //
-//	local := func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
-//		return gateway.Server().Local(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}, OnFrame: onFrame})
-//	}
+//	local := gateway.Server().BotDialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}})
 //	echo, err := bot.Start(local, bot.Options{
 //		OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) { ... },
 //	})

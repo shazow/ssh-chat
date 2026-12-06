@@ -956,10 +956,7 @@ func TestBot(t *testing.T) {
 	ada, _ := c.signIn("ada")
 
 	heard := make(chan apron.Message, 10)
-	local := func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
-		return c.gateway.Server().Local(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}, OnFrame: onFrame})
-	}
-	echo, err := bot.Start(local, bot.Options{
+	echo, err := bot.Start(c.gateway.Server().BotDialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}}), bot.Options{
 		OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) {
 			said, ok := strings.CutPrefix(m.Body.Text, "echo: ")
 			if !b.Addressed(m) || !ok {
@@ -1000,9 +997,7 @@ func TestBot(t *testing.T) {
 	// before the result; ssh-chat knows it as a local Apron client. A bot
 	// is handed them on a goroutine of its own, maybe after the result.
 	notices := make(chan string, 10)
-	probe, err := bot.Start(func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
-		return c.gateway.Server().Local(server.LocalOptions{User: apron.User{UserID: "probe", Name: "probe"}, OnFrame: onFrame})
-	}, bot.Options{
+	probe, err := bot.Start(c.gateway.Server().BotDialer(server.LocalOptions{User: apron.User{UserID: "probe", Name: "probe"}}), bot.Options{
 		OnMessage: func(_ context.Context, _ *bot.Bot, m apron.Message) {
 			if m.From.UserID == apron.PrivateIdentity.UserID {
 				notices <- m.Body.Text
