@@ -490,6 +490,65 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	call[apron.OK](t, ada, "room_join", apron.RoomJoinParams{RoomID: DefaultRoom})
 }
 
+// room_list's room_id overrides parent_room_id (§4.2.1): the room is
+// listed whatever parent it names; without room_id, the room's threads,
+// which it has none of, are listed for its parent.
+func TestRoomListRoomIDOverridesParent(t *testing.T) {
+	c := newChat(t)
+	ada, _ := c.signIn("ada")
+	if list := call[apron.RoomListResult](t, ada, "room_list", map[string]any{"room_id": DefaultRoom, "parent_room_id": "elsewhere"}); len(list.Joined) != 1 || list.Joined[0].RoomID != DefaultRoom {
+		t.Fatalf("room_id with another parent: %+v", list)
+	}
+	if list := call[apron.RoomListResult](t, ada, "room_list", map[string]any{"parent_room_id": DefaultRoom}); len(list.Joined) != 0 {
+		t.Fatalf("the room's threads: %+v", list)
+	}
+	if _, err := ada.Call(within(t), "room_list", map[string]any{"parent_room_id": "elsewhere"}); !errors.Is(err, apron.ErrInvalidParams) {
+		t.Fatalf("another parent: %v", err)
+	}
+}
+
+// room_list's users are those of the rooms it lists (§4.2.1): none for the
+// room's threads, which it has none of, nor for rooms not joined, which
+// every connection has joined.
+func TestRoomListUsersOfTheRoomsListed(t *testing.T) {
+	c := newChat(t)
+	ada, _ := c.signIn("ada")
+	for _, params := range []map[string]any{
+		{"parent_room_id": DefaultRoom, "members": true},
+		{"filter": "not_joined", "members": true},
+		{"room_id": DefaultRoom, "filter": "not_joined", "members": true},
+	} {
+		if list := call[apron.RoomListResult](t, ada, "room_list", params); len(list.Joined) != 0 || len(list.NotJoined) != 0 || len(list.Users) != 0 {
+			t.Fatalf("%v: %+v", params, list)
+		}
+	}
+	if list := call[apron.RoomListResult](t, ada, "room_list", map[string]any{"members": true}); len(list.Joined) != 1 || len(list.Users) != 1 {
+		t.Fatalf("the room with its members: %+v", list)
+	}
+}
+
+// A change of the room's topic gives the room a new record, which every
+// connection gets as room_update updated, and history still starts at the
+// room's creation.
+func TestTopicChangeUpdatesRoom(t *testing.T) {
+	c := newChat(t)
+	ada, _ := c.signIn("ada")
+	before := call[apron.RoomListResult](t, ada, "room_list", apron.RoomListParams{})
+	if len(before.Joined) != 1 {
+		t.Fatalf("room_list: %+v", before)
+	}
+	c.host.SetTopic("Deploys today")
+	// The gateway sees the change at its next sync, such as a message's.
+	post(t, ada, "hi")
+	room := expect(t, ada, func(u apron.RoomUpdate) bool { return len(u.Updated) == 1 }).Updated[0]
+	if room.Description != "Deploys today" || room.LogID <= before.Joined[0].LogID || room.HistoryLogID != before.Joined[0].HistoryLogID {
+		t.Fatalf("updated %+v, before %+v", room, before.Joined[0])
+	}
+	if after := call[apron.RoomListResult](t, ada, "room_list", apron.RoomListParams{}); after.Joined[0].Description != "Deploys today" || after.Joined[0].LogID != room.LogID {
+		t.Fatalf("room_list after: %+v", after)
+	}
+}
+
 // watched waits until the gateway has recorded the join of the member
 // named name, as its watch does while nobody is connected over Apron.
 func (c *testChat) watched(name string) {
@@ -1081,6 +1140,35 @@ func TestRateLimited(t *testing.T) {
 	}
 	if delay, _, _ := apron.RetryDelay(err); delay != 3*time.Second {
 		t.Errorf("retry_after: %s (%v), want 3s", delay, err)
+	}
+}
+
+// A message of several lines is posted whole or refused: a line too long
+// refuses it before any is posted, and it counts once against the rate,
+// so one of more lines than the rate allows at once is posted.
+func TestMessagePostedWholeOrRefused(t *testing.T) {
+	c := newChat(t)
+	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(3, time.Minute) }
+	ada, you := c.signIn("ada")
+	bob := c.ssh("bob", nil)
+	bob.expect("ada joined")
+	long := strings.Repeat("x", maxInputLength+1)
+	if _, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: "first\n" + long}}); !errors.Is(err, apron.ErrTooLarge) {
+		t.Fatalf("a message with a line too long: %v", err)
+	}
+	post(t, ada, "one\ntwo\nthree\nfour\nfive") // Five lines at a rate of three.
+	for _, line := range []string{"one", "two", "three", "four", "five"} {
+		bob.expect(line)
+	}
+	// "first" was never posted: the room's history has the five lines only.
+	var texts []string
+	for _, m := range call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{RoomID: DefaultRoom}).Messages {
+		if m.From.UserID == you.UserID {
+			texts = append(texts, m.Body.Text)
+		}
+	}
+	if strings.Join(texts, ",") != "one,two,three,four,five" {
+		t.Fatalf("ada's messages in history: %q", texts)
 	}
 }
 
