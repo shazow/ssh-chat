@@ -478,6 +478,9 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	if _, err := ada.Call(within(t), "room_join", apron.RoomJoinParams{RoomID: "elsewhere"}); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Errorf("room_join of another room: %v", err)
 	}
+	if _, err := ada.Call(within(t), "room_set", map[string]any{"room_id": "elsewhere", "title": "another"}); !errors.Is(err, apron.ErrInvalidParams) {
+		t.Errorf("room_set of another room: %v", err)
+	}
 	call[apron.OK](t, ada, "room_join", apron.RoomJoinParams{RoomID: DefaultRoom})
 }
 
