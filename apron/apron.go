@@ -46,6 +46,7 @@
 package apron
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -94,6 +95,8 @@ type Config struct {
 	// "*" allows any. Clients that are not browsers send no origin, and
 	// are always let in.
 	Origins []string
+	// watchInterval, a test's, replaces the default watchInterval.
+	watchInterval time.Duration
 }
 
 // Gateway is an Apron server for an ssh-chat Host.
@@ -191,7 +194,7 @@ func New(config Config) *Gateway {
 	g.mu.Lock()
 	g.syncLocked()
 	g.mu.Unlock()
-	go g.watch()
+	go g.watch(cmp.Or(config.watchInterval, watchInterval))
 	return g
 }
 
@@ -201,8 +204,8 @@ const watchInterval = time.Second
 
 // watch keeps up with the room while nobody is connected over Apron, so that
 // a join or leave is recognized while its member is still known.
-func (g *Gateway) watch() {
-	ticker := time.NewTicker(watchInterval)
+func (g *Gateway) watch(interval time.Duration) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
