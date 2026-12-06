@@ -75,9 +75,6 @@ func (g *Gateway) isOp(_ context.Context, c *server.Conn, _ string) bool {
 // its mentions are written as names, which is the line that runs: the
 // call's Data.
 func (g *Gateway) before(_ context.Context, call *commands.Call) error {
-	if call.Params.RoomID != "" && call.Params.RoomID != g.room {
-		return g.errOneRoom
-	}
 	s, _ := call.Conn.Data().(*session)
 	text := strings.TrimSpace(g.withNames(call.Params.Body))
 	if strings.ContainsAny(text, "\r\n") {
