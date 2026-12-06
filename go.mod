@@ -2,7 +2,7 @@ module github.com/shazow/ssh-chat
 
 require (
 	github.com/alexcesaro/log v0.0.0-20150915221235-61e686294e58
-	github.com/apron-chat/apron-server-go v0.0.0-20261202160413-6a4c51f43f72
+	github.com/apron-chat/apron-server-go v0.0.0-20261206211952-6ed74dfc8478
 	github.com/coder/websocket v1.8.15
 	github.com/jessevdk/go-flags v1.6.1
 	github.com/shazow/rateio v0.0.0-20200113175441-4461efc8bdc4
