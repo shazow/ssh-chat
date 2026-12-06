@@ -434,7 +434,9 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 		return u.New.UserID == opID && u.New.Status == statusAway && u.New.Name == "" && !slices.Contains(u.New.Cleared, "name")
 	})
 	you, err := ada.Me(within(t), apron.MeParams{Status: apron.To(statusAway)})
-	if err != nil || you.Status != "away" || you.Name != "ada" {
+	// The result is complete, with roles: [] for a member who is no op
+	// (§3.3.1).
+	if err != nil || you.Status != "away" || you.Name != "ada" || !slices.Contains(you.Cleared, "roles") {
 		t.Fatalf("me status: %+v %v", you, err)
 	}
 	op.expect("ada has gone away")
@@ -661,6 +663,10 @@ func TestOpRemovalReachesClients(t *testing.T) {
 	op.expect("op joined")
 	ada, adaUser := c.signIn("ada")
 	bea, _ := c.signIn("bea")
+	// The sign-in tells bea of ada complete, with roles: [] (§3.3.1).
+	if others := roles(t, bea, "new", adaUser.UserID); len(others) != 0 {
+		t.Fatalf("ada at bea's sign-in: roles %s, not []", others)
+	}
 
 	op.say("/op ada")
 	expect(t, ada, said("Made op"))
