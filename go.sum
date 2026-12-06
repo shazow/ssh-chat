@@ -1,7 +1,7 @@
 github.com/alexcesaro/log v0.0.0-20150915221235-61e686294e58 h1:MkpmYfld/S8kXqTYI68DfL8/hHXjHogL120Dy00TIxc=
 github.com/alexcesaro/log v0.0.0-20150915221235-61e686294e58/go.mod h1:YNfsMyWSs+h+PaYkxGeMVmVCX75Zj/pqdjbu12ciCYE=
-github.com/apron-chat/apron-server-go v0.0.0-20261202160413-6a4c51f43f72 h1:rhPrK7M/S88JInS3iCJTjwcbaAIKapXwW0VeBw6UHTY=
-github.com/apron-chat/apron-server-go v0.0.0-20261202160413-6a4c51f43f72/go.mod h1:CWcRWuZPuKux7jocUxVKDeIoOeex/87D3fXPpZowGmw=
+github.com/apron-chat/apron-server-go v0.0.0-20261206211952-6ed74dfc8478 h1:IEDn9V6kt/kK02Y71UN1DfuYAe2lkzcF9zLIf91IGO0=
+github.com/apron-chat/apron-server-go v0.0.0-20261206211952-6ed74dfc8478/go.mod h1:CWcRWuZPuKux7jocUxVKDeIoOeex/87D3fXPpZowGmw=
 github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
 github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
 github.com/jessevdk/go-flags v1.6.1 h1:Cvu5U8UGrLay1rZfv/zP7iLpSHGUZ/Ou68T0iX1bBK4=
