@@ -87,13 +87,6 @@ func (g *Gateway) syncTopicLocked() {
 }
 
 func (g *Gateway) RoomList(_ context.Context, _ *server.Conn, p apron.RoomListParams, reply server.Reply[apron.RoomListResult]) error {
-	if p.RoomID != "" && p.RoomID != g.room {
-		return g.errOneRoom
-	}
-	// room_id overrides parent_room_id (§4.2.1).
-	if p.RoomID == "" && p.ParentRoomID != "" && p.ParentRoomID != g.room {
-		return g.errOneRoom
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.syncLocked()
@@ -120,9 +113,6 @@ func (g *Gateway) RoomList(_ context.Context, _ *server.Conn, p apron.RoomListPa
 }
 
 func (g *Gateway) RoomJoin(_ context.Context, _ *server.Conn, p apron.RoomJoinParams, _ server.Reply[apron.OK]) error {
-	if p.RoomID != g.room {
-		return g.errOneRoom
-	}
 	if p.UserID != "" {
 		return apron.Unsupported("Everyone connected is in the room")
 	}
@@ -132,9 +122,6 @@ func (g *Gateway) RoomJoin(_ context.Context, _ *server.Conn, p apron.RoomJoinPa
 // RoomLeave of another user is an op's /kick; a connection leaves the room
 // by closing.
 func (g *Gateway) RoomLeave(ctx context.Context, c *server.Conn, p apron.RoomLeaveParams, _ server.Reply[apron.OK]) error {
-	if p.RoomID != g.room {
-		return g.errOneRoom
-	}
 	s, _ := c.Data().(*session)
 	if p.UserID == "" || p.UserID == c.UserID() {
 		return apron.Denied("Everyone connected is in the room; disconnect to leave")
@@ -164,9 +151,6 @@ func (g *Gateway) RoomSet(_ context.Context, _ *server.Conn, p apron.RoomSetPara
 const historyLimit = 200
 
 func (g *Gateway) History(_ context.Context, _ *server.Conn, p apron.HistoryParams, reply server.Reply[apron.HistoryResult]) error {
-	if p.RoomID != "" && p.RoomID != g.room {
-		return g.errOneRoom
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.syncLocked()
@@ -177,9 +161,6 @@ func (g *Gateway) History(_ context.Context, _ *server.Conn, p apron.HistoryPara
 // notifications to hold back, so mutes and idle reports change nothing.
 
 func (g *Gateway) Status(_ context.Context, c *server.Conn, p apron.StatusParams, _ server.Reply[apron.OK]) error {
-	if p.RoomID != "" && p.RoomID != g.room {
-		return g.errOneRoom
-	}
 	if !p.Mute.IsZero() {
 		c.Notify(apron.StatusUpdate{RoomID: p.RoomID, Mute: p.Mute})
 	}

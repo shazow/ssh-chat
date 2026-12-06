@@ -107,15 +107,14 @@ type Gateway struct {
 	server  *server.Server
 	clock   server.Clock
 	ids     server.MessageIDs[msgKey]
-	// room is the room_id of ssh-chat's room, and errOneRoom the error of a
-	// request that names another, which each room-scoped handler checks.
+	// room is the room_id of ssh-chat's room, the server's only room
+	// (server.Config.OnlyRoom), which refuses a request that names another.
 	//
 	// TODO: investigate the trusted federation APIs (the apron recipe
 	// recipes/trusted_federation.md, ext:remote) as they land in apron:
 	// ssh-chat's room as one an Apron server mirrors, or a per-room bridge,
-	// could replace these checks and more of the gateway.
-	room       string
-	errOneRoom *apron.Error
+	// could replace more of the gateway.
+	room string
 	// roomCreated is the log_id of the room's creation, where its history
 	// starts, and roomLogID that of its latest record, with topic, the
 	// room's description in it: a new one when the topic changes.
@@ -171,7 +170,6 @@ func New(config Config) *Gateway {
 	if !apron.ValidID(g.room) {
 		panic("apron: Config.Room is not a valid room_id: " + g.room)
 	}
-	g.errOneRoom = apron.InvalidParams("This server has one room, " + g.room)
 	g.ids.Clock = &g.clock
 	g.roomLogID = g.clock.Next()
 	g.roomCreated, g.topic = g.roomLogID, g.host.Topic()
@@ -188,6 +186,7 @@ func New(config Config) *Gateway {
 		OnConnect:    g.connected,
 		OnDisconnect: g.disconnected,
 		CheckOrigin:  checkOrigin,
+		OnlyRoom:     g.room,
 	})
 	g.server.Handle(commands.ListMethod, router.ListHandler())
 	g.stop = make(chan struct{})
@@ -430,9 +429,6 @@ func (g *Gateway) disconnected(c *server.Conn) {
 }
 
 func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessageParams, reply server.Reply[apron.MessageResult]) error {
-	if p.RoomID != "" && p.RoomID != g.room {
-		return g.errOneRoom
-	}
 	if !p.ReplyTo.IsZero() {
 		if _, ok := g.ids.Key(p.ReplyTo.MessageID); !ok {
 			return apron.InvalidParams("reply_to names no recent message")
