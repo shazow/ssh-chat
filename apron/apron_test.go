@@ -88,12 +88,26 @@ type sshUser struct {
 	lines chan string
 }
 
-func (c *testChat) ssh(name string, key ssh.Signer) *sshUser {
+// ssh connects an SSH user, and waits for its join.
+func (c *testChat) ssh(name string) *sshUser {
 	c.t.Helper()
-	config := sshd.NewClientConfig(name)
-	if key != nil {
-		config = sshd.NewClientConfigWithKey(name, key)
+	return c.sshWith(name, sshd.NewClientConfig(name))
+}
+
+// sshOp connects an SSH user with a key that ssh-chat makes op, and waits
+// for its join.
+func (c *testChat) sshOp(name string) *sshUser {
+	c.t.Helper()
+	key, err := sshd.NewRandomSigner(1024)
+	if err != nil {
+		c.t.Fatal(err)
 	}
+	c.auth.Op(key.PublicKey(), 0)
+	return c.sshWith(name, sshd.NewClientConfigWithKey(name, key))
+}
+
+func (c *testChat) sshWith(name string, config *ssh.ClientConfig) *sshUser {
+	c.t.Helper()
 	conn, err := ssh.Dial("tcp", c.sshAddr, config)
 	if err != nil {
 		c.t.Fatal(err)
@@ -119,6 +133,7 @@ func (c *testChat) ssh(name string, key ssh.Signer) *sshUser {
 		}
 		close(u.lines)
 	}()
+	u.expect(name + " joined")
 	return u
 }
 
@@ -235,8 +250,7 @@ func roles(t *testing.T, c *aprontest.Client, role, userID string) []string {
 
 func TestChatBothWays(t *testing.T) {
 	c := newChat(t)
-	alice := c.ssh("alice", nil)
-	alice.expect("alice joined")
+	alice := c.ssh("alice")
 
 	ada, you := c.signIn("ada")
 	if you.Name != "ada" || you.Status != apron.StatusOnline {
@@ -276,8 +290,7 @@ func TestChatBothWays(t *testing.T) {
 
 func TestCommandsAndPrivateMessages(t *testing.T) {
 	c := newChat(t)
-	alice := c.ssh("alice", nil)
-	alice.expect("alice joined")
+	alice := c.ssh("alice")
 	ada, you := c.signIn("ada")
 
 	// A command reply is a ~private notice, before the result.
@@ -327,16 +340,9 @@ func TestCommandsAndPrivateMessages(t *testing.T) {
 
 func TestOpsAndPolicy(t *testing.T) {
 	c := newChat(t)
-	key, err := sshd.NewRandomSigner(1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.auth.Op(key.PublicKey(), 0)
-	op := c.ssh("op", key)
-	op.expect("op joined")
+	op := c.sshOp("op")
 
-	bob := c.ssh("bob", nil)
-	bob.expect("bob joined")
+	bob := c.ssh("bob")
 
 	// Muted: the room shows a muted member's messages only to them.
 	ada, _ := c.signIn("ada")
@@ -384,13 +390,7 @@ func TestAllowlistKeepsApronOut(t *testing.T) {
 
 func TestRoomsHistoryAndStatus(t *testing.T) {
 	c := newChat(t)
-	key, err := sshd.NewRandomSigner(1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.auth.Op(key.PublicKey(), 0)
-	op := c.ssh("op", key)
-	op.expect("op joined")
+	op := c.sshOp("op")
 	op.say("said before anyone used Apron")
 
 	ada, _ := c.signIn("ada")
@@ -454,8 +454,7 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	}
 
 	// room_leave of another user is /kick, for ops only.
-	bob := c.ssh("bob", nil)
-	bob.expect("bob joined")
+	c.ssh("bob")
 	kick := apron.RoomLeaveParams{RoomID: DefaultRoom, UserID: member(t, ada, "bob", true).UserID}
 	if _, err := ada.Call(within(t), "room_leave", kick); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("a non-op removed someone: %v", err)
@@ -574,11 +573,9 @@ func (c *testChat) watched(name string) {
 
 func TestJoinsWhileNobodyIsConnectedOverApron(t *testing.T) {
 	c := newChat(t)
-	bob := c.ssh("bob", nil)
-	bob.expect("bob joined")
+	c.ssh("bob")
 	c.watched("bob")
-	alice := c.ssh("alice", nil)
-	alice.expect("alice joined")
+	c.ssh("alice")
 	c.watched("alice")
 	ada, _ := c.signIn("ada")
 	page := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{})
@@ -671,8 +668,7 @@ func TestHistoryFollowsTheBuffer(t *testing.T) {
 // it gets a membership record of everyone in the room (§4.3.3).
 func TestHistoryKeepsMembersAsTheBufferDrops(t *testing.T) {
 	c := newChat(t)
-	bob := c.ssh("bob", nil)
-	bob.expect("bob joined")
+	c.ssh("bob")
 	ada, _ := c.signIn("ada")
 	member(t, ada, "ada", true)
 	for i := range 25 {
@@ -714,8 +710,7 @@ func TestHistoryKeepsMembersAsTheBufferDrops(t *testing.T) {
 
 func TestRenameKeepsMessageIDs(t *testing.T) {
 	c := newChat(t)
-	alice := c.ssh("alice", nil)
-	alice.expect("alice joined")
+	alice := c.ssh("alice")
 	ada, _ := c.signIn("ada")
 	alice.say("before the rename")
 	live := expect(t, ada, said("before the rename"))
@@ -740,13 +735,7 @@ func TestRenameKeepsMessageIDs(t *testing.T) {
 // it reaches them as roles: [].
 func TestOpRemovalReachesClients(t *testing.T) {
 	c := newChat(t)
-	key, err := sshd.NewRandomSigner(1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.auth.Op(key.PublicKey(), 0)
-	op := c.ssh("op", key)
-	op.expect("op joined")
+	op := c.sshOp("op")
 	ada, adaUser := c.signIn("ada")
 	bea, _ := c.signIn("bea")
 	// The sign-in tells bea of ada complete, with roles: [] (§3.3.1).
@@ -773,7 +762,7 @@ func TestOpRemovalReachesClients(t *testing.T) {
 // its lock.
 func TestUserUpdatesInOrder(t *testing.T) {
 	c := newChat(t)
-	c.ssh("bob", nil).expect("bob joined")
+	c.ssh("bob")
 	ada, _ := c.signIn("ada")
 	bobID := expect(t, ada, func(u apron.UserUpdate) bool { return u.New.Name == "bob" }).New.UserID
 	bob, _ := c.host.MemberByID("bob")
@@ -839,13 +828,7 @@ func TestUserUpdatesInOrder(t *testing.T) {
 // while the sign-in finishes reaches it, after the result (§3.2.2).
 func TestSignInSeesChangesMadeDuringAuth(t *testing.T) {
 	c := newChat(t)
-	key, err := sshd.NewRandomSigner(1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.auth.Op(key.PublicKey(), 0)
-	op := c.ssh("op", key)
-	op.expect("op joined")
+	c.sshOp("op")
 	c.gateway.afterAuth = func(*server.Conn) {
 		member, _ := c.host.MemberByID("op")
 		member.SetOp(false)
@@ -931,8 +914,8 @@ func TestMessagesArriveInLogOrder(t *testing.T) {
 func TestFailedJoinLeavesTheConnectionOpen(t *testing.T) {
 	c := newChat(t)
 	c.host.SetMotd("welcome")
-	c.ssh("ada", nil).expect("ada joined")
-	c.ssh("Guest1", nil).expect("Guest1 joined")
+	c.ssh("ada")
+	c.ssh("Guest1")
 
 	ada := aprontest.Connect(t, c.gateway.Server())
 	if _, err := ada.Auth(within(t), guest("ada")); !errors.Is(err, apron.ErrDenied) {
@@ -992,13 +975,7 @@ func commandList(t *testing.T, c *aprontest.Client) ([]commands.Entry, []string)
 
 func TestCommandList(t *testing.T) {
 	c := newChat(t)
-	key, err := sshd.NewRandomSigner(1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.auth.Op(key.PublicKey(), 0)
-	op := c.ssh("op", key)
-	op.expect("op joined")
+	op := c.sshOp("op")
 	ada, _ := c.signIn("ada")
 
 	// The commands of ssh-chat's /help, with its usage and help, op
@@ -1043,8 +1020,7 @@ func TestCommandList(t *testing.T) {
 // Local connection: it sees what SSH users say, and they see its replies.
 func TestBot(t *testing.T) {
 	c := newChat(t)
-	alice := c.ssh("alice", nil)
-	alice.expect("alice joined")
+	alice := c.ssh("alice")
 	ada, _ := c.signIn("ada")
 
 	heard := make(chan apron.Message, 10)
@@ -1150,8 +1126,7 @@ func TestMessagePostedWholeOrRefused(t *testing.T) {
 	c := newChat(t)
 	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(3, time.Minute) }
 	ada, you := c.signIn("ada")
-	bob := c.ssh("bob", nil)
-	bob.expect("ada joined")
+	bob := c.ssh("bob")
 	long := strings.Repeat("x", maxInputLength+1)
 	if _, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: "first\n" + long}}); !errors.Is(err, apron.ErrTooLarge) {
 		t.Fatalf("a message with a line too long: %v", err)
