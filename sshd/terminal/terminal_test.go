@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+//go:build aix || darwin || dragonfly || freebsd || (linux && !appengine) || netbsd || openbsd || windows || plan9 || solaris
 // +build aix darwin dragonfly freebsd linux,!appengine netbsd openbsd windows plan9 solaris
 
 package terminal
@@ -54,6 +55,25 @@ func TestClose(t *testing.T) {
 	}
 	if err != io.EOF {
 		t.Errorf("Error should have been EOF but got: %s", err)
+	}
+}
+
+func TestReadMoreFullBuffer(t *testing.T) {
+	c := &MockTerminal{toSend: []byte("ok\r")}
+	term := NewTerminal(c, "")
+	term.remainder = term.inBuf[:]
+
+	term.lock.Lock()
+	err := term.readMore()
+	term.lock.Unlock()
+	if err != io.ErrShortBuffer {
+		t.Fatalf("readMore() returned %v, want %v", err, io.ErrShortBuffer)
+	}
+	if len(term.remainder) != 0 {
+		t.Fatal("readMore() kept the full buffer")
+	}
+	if line, err := term.ReadLine(); line != "ok" || err != nil {
+		t.Fatalf("ReadLine() after full buffer = %q, %v", line, err)
 	}
 }
 

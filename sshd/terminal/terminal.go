@@ -828,21 +828,28 @@ func (t *Terminal) readLine() (line string, err error) {
 			return
 		}
 
-		// t.remainder is a slice at the beginning of t.inBuf
-		// containing a partial key sequence
-		readBuf := t.inBuf[len(t.remainder):]
-		var n int
-
-		t.lock.Unlock()
-		n, err = t.c.Read(readBuf)
-		t.lock.Lock()
-
-		if err != nil {
+		if err = t.readMore(); err != nil {
 			return
 		}
-
-		t.remainder = t.inBuf[:n+len(t.remainder)]
 	}
+}
+
+// readMore appends input after any partial key sequence. t.lock must be held.
+func (t *Terminal) readMore() error {
+	readBuf := t.inBuf[len(t.remainder):]
+	if len(readBuf) == 0 {
+		t.remainder = nil
+		return io.ErrShortBuffer
+	}
+
+	t.lock.Unlock()
+	n, err := t.c.Read(readBuf)
+	t.lock.Lock()
+
+	if err == nil {
+		t.remainder = t.inBuf[:len(t.remainder)+n]
+	}
+	return err
 }
 
 // SetPrompt sets the prompt to be used when reading subsequent lines.
