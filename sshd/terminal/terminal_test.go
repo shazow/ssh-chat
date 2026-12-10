@@ -12,6 +12,7 @@ import (
 	"os"
 	"runtime"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -54,6 +55,31 @@ func TestClose(t *testing.T) {
 	}
 	if err != io.EOF {
 		t.Errorf("Error should have been EOF but got: %s", err)
+	}
+}
+
+func TestReadLineFullBuffer(t *testing.T) {
+	// An unterminated escape sequence longer than the input buffer used to
+	// spin forever on zero-length reads.
+	c := &MockTerminal{
+		toSend:       append([]byte{keyEscape}, bytes.Repeat([]byte("1"), 300)...),
+		bytesPerRead: 64,
+	}
+	term := NewTerminal(c, "")
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := term.ReadLine()
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err != io.ErrShortBuffer {
+			t.Fatalf("ReadLine() returned %v, want %v", err, io.ErrShortBuffer)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ReadLine() did not return")
 	}
 }
 
