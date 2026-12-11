@@ -153,6 +153,14 @@ var keyPressTests = []struct {
 		line: "ba",
 	},
 	{
+		in:   "ab cd\x1bbX\r", // Alt-B
+		line: "ab Xcd",
+	},
+	{
+		in:   "ab cd ef\x1bb\x1bb\x1bfX\r", // Alt-B, Alt-B, Alt-F
+		line: "ab cd Xef",
+	},
+	{
 		in:   "a\177b\r", // backspace
 		line: "b",
 	},

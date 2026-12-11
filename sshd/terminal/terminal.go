@@ -164,6 +164,8 @@ const (
 	keyRight
 	keyAltLeft
 	keyAltRight
+	keyAltF
+	keyAltB
 	keyHome
 	keyEnd
 	keyDeleteWord
@@ -250,6 +252,15 @@ func bytesToKey(b []byte, pasteActive bool) (rune, []byte) {
 			return keyAltRight, b[6:]
 		case 'D':
 			return keyAltLeft, b[6:]
+		}
+	}
+
+	if !pasteActive && len(b) >= 2 && b[0] == keyEscape {
+		switch b[1] {
+		case 'f':
+			return keyAltF, b[2:]
+		case 'b':
+			return keyAltB, b[2:]
 		}
 	}
 
@@ -525,11 +536,11 @@ func (t *Terminal) handleKey(key rune) (line string, ok bool) {
 			return
 		}
 		t.eraseNPreviousChars(1)
-	case keyAltLeft:
+	case keyAltLeft, keyAltB:
 		// move left by a word.
 		t.pos -= t.countToLeftWord()
 		t.moveCursorToPos(t.pos)
-	case keyAltRight:
+	case keyAltRight, keyAltF:
 		// move right by a word.
 		t.pos += t.countToRightWord()
 		t.moveCursorToPos(t.pos)
