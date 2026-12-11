@@ -193,9 +193,9 @@ func (m PrivateMsg) From() *User {
 func (m PrivateMsg) Render(t *Theme) string {
 	format := "[PM from %s] %s"
 	if t == nil {
-		return fmt.Sprintf(format, m.from.ID(), m.body) 
+		return fmt.Sprintf(format, m.from.ID(), m.body)
 	}
-	s := fmt.Sprintf(format, m.from.Name(), m.body)
+	s := fmt.Sprintf(format, t.displayName(m.from), m.body)
 	return t.ColorPM(s)
 }
 
