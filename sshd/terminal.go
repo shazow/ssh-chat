@@ -3,6 +3,7 @@ package sshd
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -92,6 +93,31 @@ type Terminal struct {
 	term string
 }
 
+// inputFilter drops input bytes that upstream x/term acts on but ssh-chat
+// disables: ^C (ends ReadLine, which would disconnect the user) and a bare LF
+// (submits the line, where the old terminal fork ignored it). Neither byte can
+// occur inside a UTF-8 rune or an escape sequence.
+type inputFilter struct {
+	io.ReadWriter
+}
+
+func (f inputFilter) Read(p []byte) (int, error) {
+	for {
+		n, err := f.ReadWriter.Read(p)
+		i := 0
+		for _, b := range p[:n] {
+			if b == 3 || b == '\n' { // ^C, LF
+				continue
+			}
+			p[i] = b
+			i++
+		}
+		if i > 0 || err != nil || n == 0 {
+			return i, err
+		}
+	}
+}
+
 // Make new terminal from a session channel
 // TODO: For v2, make a separate `Serve(ctx context.Context) error` method to activate the Terminal
 func NewTerminal(conn *ssh.ServerConn, ch ssh.NewChannel) (*Terminal, error) {
@@ -103,7 +129,7 @@ func NewTerminal(conn *ssh.ServerConn, ch ssh.NewChannel) (*Terminal, error) {
 		return nil, err
 	}
 	term := Terminal{
-		Terminal: *terminal.NewTerminal(channel, ""),
+		Terminal: *terminal.NewTerminal(inputFilter{channel}, ""),
 		Conn:     sshConn{conn},
 		Channel:  channel,
 

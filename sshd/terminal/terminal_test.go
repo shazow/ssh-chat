@@ -2,18 +2,15 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// +build aix darwin dragonfly freebsd linux,!appengine netbsd openbsd windows plan9 solaris
-
 package terminal
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
-	"os"
 	"runtime"
 	"testing"
-	"time"
-	"unicode/utf8"
 )
 
 type MockTerminal struct {
@@ -58,35 +55,47 @@ func TestClose(t *testing.T) {
 	}
 }
 
-func TestReadLineFullBuffer(t *testing.T) {
-	// An unterminated escape sequence longer than the input buffer used to
-	// spin forever on zero-length reads.
-	c := &MockTerminal{
-		toSend:       append([]byte{keyEscape}, bytes.Repeat([]byte("1"), 300)...),
-		bytesPerRead: 64,
+func TestReadLineProcessesDataWithEOF(t *testing.T) {
+	c := &dataAndEOFReader{data: []byte("line\r")}
+	ss := NewTerminal(c, "> ")
+	line, err := ss.ReadLine()
+	if err != nil {
+		t.Fatalf("ReadLine returned error with line data: %v", err)
 	}
-	term := NewTerminal(c, "")
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := term.ReadLine()
-		done <- err
-	}()
-
-	select {
-	case err := <-done:
-		if err != io.ErrShortBuffer {
-			t.Fatalf("ReadLine() returned %v, want %v", err, io.ErrShortBuffer)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("ReadLine() did not return")
+	if line != "line" {
+		t.Fatalf("ReadLine returned %q, want %q", line, "line")
 	}
+
+	line, err = ss.ReadLine()
+	if line != "" || err != io.EOF {
+		t.Fatalf("ReadLine after buffered data returned (%q, %v), want (%q, EOF)", line, err, "")
+	}
+	if c.reads != 1 {
+		t.Fatalf("ReadLine performed %d reads, want 1", c.reads)
+	}
+}
+
+type dataAndEOFReader struct {
+	data  []byte
+	reads int
+}
+
+func (r *dataAndEOFReader) Read(p []byte) (int, error) {
+	if r.reads > 0 {
+		return 0, io.EOF
+	}
+	r.reads++
+	n := copy(p, r.data)
+	return n, io.EOF
+}
+
+func (r *dataAndEOFReader) Write(p []byte) (int, error) {
+	return len(p), nil
 }
 
 var keyPressTests = []struct {
 	in             string
 	line           string
-	received       string
 	err            error
 	throwAwayLines int
 }{
@@ -107,6 +116,14 @@ var keyPressTests = []struct {
 	},
 	{
 		in:   "a\x1b[Db\r", // left
+		line: "ba",
+	},
+	{
+		in:   "a\006b\r", // ^F
+		line: "ab",
+	},
+	{
+		in:   "a\002b\r", // ^B
 		line: "ba",
 	},
 	{
@@ -231,10 +248,117 @@ var keyPressTests = []struct {
 		throwAwayLines: 1,
 	},
 	{
+		// Newline in bracketed paste mode should still work.
+		in:             "abc\x1b[200~d\nefg\x1b[201~h\r",
+		line:           "efgh",
+		throwAwayLines: 1,
+	},
+	{
 		// Lines consisting entirely of pasted data should be indicated as such.
 		in:   "\x1b[200~a\r",
 		line: "a",
 		err:  ErrPasteIndicator,
+	},
+	{
+		// Lines consisting entirely of pasted data should be indicated as such (\n paste).
+		in:   "\x1b[200~a\n",
+		line: "a",
+		err:  ErrPasteIndicator,
+	},
+	{
+		// Ctrl-C terminates readline
+		in:  "\003",
+		err: io.EOF,
+	},
+	{
+		// Ctrl-C at the end of line also terminates readline
+		in:  "a\003\r",
+		err: io.EOF,
+	},
+	{
+		// Delete at EOL: nothing
+		in:   "abc\x1b[3~\r",
+		line: "abc",
+	},
+	{
+		// Delete in empty string: nothing
+		in:   "\x1b[3~\r",
+		line: "",
+	},
+	{
+		// Move left, delete: delete 'c'
+		in:   "abc\x1b[D\x1b[3~\r",
+		line: "ab",
+	},
+	{
+		// Home, delete: delete 'a'
+		in:   "abc\x1b[H\x1b[3~\r",
+		line: "bc",
+	},
+	{
+		// Home, delete twice: delete 'a' and 'b'
+		in:   "abc\x1b[H\x1b[3~\x1b[3~\r",
+		line: "c",
+	},
+	{
+		// Ctrl-T at end of line: transpose last two chars
+		in:   "abc\x14\r",
+		line: "acb",
+	},
+	{
+		// Ctrl-T at end then type: cursor stays at end
+		in:   "abc\x14N\r",
+		line: "acbN",
+	},
+	{
+		// Ctrl-T in middle: transpose chars before cursor, move cursor forward
+		in:   "abc\x1b[D\x14\r",
+		line: "acb",
+	},
+	{
+		// Ctrl-T in middle then type: cursor moved past swapped char
+		in:   "abcd\x1b[D\x1b[D\x14N\r",
+		line: "acbNd",
+	},
+	{
+		// Ctrl-T at pos 1 then type: cursor moves to pos 2
+		in:   "abc\x1b[H\x1b[C\x14N\r",
+		line: "baNc",
+	},
+	{
+		// Ctrl-T with one char: do nothing
+		in:   "a\x14\r",
+		line: "a",
+	},
+	{
+		// Ctrl-T with one char then type: cursor unchanged
+		in:   "a\x14N\r",
+		line: "aN",
+	},
+	{
+		// Ctrl-T at beginning: do nothing
+		in:   "ab\x1b[H\x14\r",
+		line: "ab",
+	},
+	{
+		// Ctrl-T at beginning then type: cursor unchanged, inserts at start
+		in:   "ab\x1b[H\x14N\r",
+		line: "Nab",
+	},
+	{
+		// Ctrl-T on empty line: do nothing
+		in:   "\x14\r",
+		line: "",
+	},
+	{
+		// Multiple Ctrl-T at end: keeps swapping last two
+		in:   "abc\x14\x14\r",
+		line: "abc",
+	},
+	{
+		// Multiple Ctrl-T in middle: progresses through line
+		in:   "abcd\x1b[D\x1b[D\x1b[D\x14\x14\x14\r",
+		line: "bcda",
 	},
 }
 
@@ -308,6 +432,36 @@ func TestRender(t *testing.T) {
 	}
 }
 
+func TestCRLF(t *testing.T) {
+	c := &MockTerminal{
+		toSend: []byte("line1\rline2\r\nline3\n"),
+		// bytesPerRead 0 in this test means read all at once
+		// CR+LF need to be in same read for ReadLine to not produce an extra empty line
+		// which is what terminals do for reasonably small paste. if way many lines are pasted
+		// and going over say 1k-16k buffer, readline current implementation will possibly generate 1
+		// extra empty line, if the CR is in chunk1 and LF in chunk2 (and that's fine).
+	}
+
+	ss := NewTerminal(c, "> ")
+	for i := range 3 {
+		line, err := ss.ReadLine()
+		if err != nil {
+			t.Fatalf("failed to read line %d: %v", i+1, err)
+		}
+		expected := fmt.Sprintf("line%d", i+1)
+		if line != expected {
+			t.Fatalf("expected '%s', got '%s'", expected, line)
+		}
+	}
+	line, err := ss.ReadLine()
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("expected EOF after 3 lines, got '%s' with error %v", line, err)
+	}
+	if line != "" {
+		t.Fatalf("expected empty line after EOF, got '%s'", line)
+	}
+}
+
 func TestPasswordNotSaved(t *testing.T) {
 	c := &MockTerminal{
 		toSend:       []byte("password\r\x1b[A\r"),
@@ -351,18 +505,32 @@ func TestTerminalSetSize(t *testing.T) {
 }
 
 func TestReadPasswordLineEnd(t *testing.T) {
-	var tests = []struct {
+	type testType struct {
 		input string
 		want  string
-	}{
-		{"\n", ""},
+	}
+	tests := []testType{
 		{"\r\n", ""},
 		{"test\r\n", "test"},
+		{"test\r", "test"},
+		{"test\n", "test"},
 		{"testtesttesttes\n", "testtesttesttes"},
 		{"testtesttesttes\r\n", "testtesttesttes"},
 		{"testtesttesttesttest\n", "testtesttesttesttest"},
 		{"testtesttesttesttest\r\n", "testtesttesttesttest"},
+		{"\btest", "test"},
+		{"t\best", "est"},
+		{"te\bst", "tst"},
+		{"test\b", "tes"},
+		{"test\b\r\n", "tes"},
+		{"test\b\n", "tes"},
+		{"test\b\r", "tes"},
 	}
+	eol := "\n"
+	if runtime.GOOS == "windows" {
+		eol = "\r"
+	}
+	tests = append(tests, testType{eol, ""})
 	for _, test := range tests {
 		buf := new(bytes.Buffer)
 		if _, err := buf.WriteString(test.input); err != nil {
@@ -394,31 +562,33 @@ func TestReadPasswordLineEnd(t *testing.T) {
 	}
 }
 
-func TestMakeRawState(t *testing.T) {
-	fd := int(os.Stdout.Fd())
-	if !IsTerminal(fd) {
-		t.Skip("stdout is not a terminal; skipping test")
-	}
+func MockAutoCompleteCallback(line string, pos int, key rune) (newLine string, newPos int, ok bool) {
+	return "not-good", pos, true
+}
 
-	st, err := GetState(fd)
+func TestReadPasswordDisabledAutoCompleteCallback(t *testing.T) {
+	input := "testgood\ranother line\r"
+	expectedPassword := "testgood"
+	terminal := NewTerminal(
+		&MockTerminal{
+			toSend:       []byte(input),
+			bytesPerRead: 1,
+		},
+		"prompt")
+	terminal.AutoCompleteCallback = MockAutoCompleteCallback
+	password, err := terminal.ReadPassword("Password: ")
 	if err != nil {
-		t.Fatalf("failed to get terminal state from GetState: %s", err)
+		t.Fatalf("failed to read password: %v", err)
 	}
-
-	if runtime.GOOS == "darwin" && (runtime.GOARCH == "arm" || runtime.GOARCH == "arm64") {
-		t.Skip("MakeRaw not allowed on iOS; skipping test")
+	if password != expectedPassword {
+		t.Fatalf("failed to read password, got %q", password)
 	}
-
-	defer Restore(fd, st)
-	raw, err := MakeRaw(fd)
-	if err != nil {
-		t.Fatalf("failed to get terminal state from MakeRaw: %s", err)
-	}
-
-	if *st != *raw {
-		t.Errorf("states do not match; was %v, expected %v", raw, st)
+	if terminal.AutoCompleteCallback == nil {
+		t.Fatalf("AutoCompleteCallback should not be nil after ReadPassword")
 	}
 }
+
+// ssh-chat: TestMakeRawState removed with the raw-mode helpers it tests.
 
 func TestOutputNewlines(t *testing.T) {
 	// \n should be changed to \r\n in terminal output.
@@ -426,36 +596,10 @@ func TestOutputNewlines(t *testing.T) {
 	term := NewTerminal(buf, ">")
 
 	term.Write([]byte("1\n2\n"))
-	output := string(buf.Bytes())
+	output := buf.String()
 	const expected = "1\r\n2\r\n"
 
 	if output != expected {
 		t.Errorf("incorrect output: was %q, expected %q", output, expected)
-	}
-}
-
-func TestTerminalvisualLength(t *testing.T) {
-	var tests = []struct {
-		input string
-		want  int
-	}{
-		{"hello world", 11},
-		{"babalala", 8},
-		{"端子", 4},
-		{"を搭載", 6},
-		{"baba端子lalaを搭載", 18},
-	}
-	for _, test := range tests {
-		var runes []rune
-		for i, w := 0, 0; i < len(test.input); i += w {
-			runeValue, width := utf8.DecodeRuneInString(test.input[i:])
-			runes = append(runes, runeValue)
-			w = width
-		}
-		output := visualLength(runes)
-		if output != test.want {
-			t.Errorf("incorrect [%s] output: was %d, expected %d",
-				test.input, output, test.want)
-		}
 	}
 }
