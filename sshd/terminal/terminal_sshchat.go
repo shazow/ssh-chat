@@ -1,10 +1,9 @@
 package terminal
 
-// ssh-chat changes to upstream golang.org/x/term (see NOTICE for the version).
-//
-// terminal.go is upstream with the package renamed and a few hooks into this
-// file; every inline change there is marked with an "ssh-chat:" comment, so
-// rebasing is: copy upstream terminal.go, re-add the marked lines.
+// This file holds ssh-chat's changes to upstream golang.org/x/term (see NOTICE
+// for the version). terminal.go is upstream with the package renamed and a few
+// hooks into this file, each marked with an "ssh-chat:" comment. To rebase,
+// copy upstream terminal.go and re-add the marked lines.
 
 import "golang.org/x/text/width"
 
@@ -21,13 +20,11 @@ func (t *Terminal) SetEnterClear(on bool) {
 // clearOnEnter handles Enter when enterClear is set: it erases the input
 // (including wrapped lines) instead of echoing a newline, and returns the line.
 // The cursor position is left as is, since Write clears back to the start of
-// the prompt before printing (adjusting it here caused #316).
+// the prompt before printing (adjusting it here caused ssh-chat issue #316).
 func (t *Terminal) clearOnEnter() string {
 	line := string(t.line)
-	t.queue([]rune{
-		keyEscape, '[', '2', 'K', // Clear whole line
-		keyEscape, '[', 'J', // Clear screen below (for any wrapped lines)
-	})
+	// Erase the line, then everything below it in case the input wrapped.
+	t.queue([]rune("\x1b[2K\x1b[J"))
 	t.line = t.line[:0]
 	t.pos = 0
 	t.maxLine = 0

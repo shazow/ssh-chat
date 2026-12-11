@@ -250,7 +250,7 @@ func bytesToKey(b []byte, pasteActive bool) (rune, []byte) {
 		}
 	}
 
-	if key, rest, ok := bytesToReadlineKey(b, pasteActive); ok { // ssh-chat: Alt-B/Alt-F
+	if key, rest, ok := bytesToReadlineKey(b, pasteActive); ok { // ssh-chat: readline Alt-B/Alt-F
 		return key, rest
 	}
 
@@ -891,8 +891,7 @@ func (t *Terminal) readLine() (line string, err error) {
 		// containing a partial key sequence
 		readBuf := t.inBuf[len(t.remainder):]
 		if len(readBuf) == 0 {
-			// ssh-chat: a partial key sequence filled the buffer and can
-			// never complete; Read on an empty slice would spin.
+			// ssh-chat: an unfinished key sequence filled inBuf, Read would spin.
 			t.remainder = nil
 			return "", io.ErrShortBuffer
 		}

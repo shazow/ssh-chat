@@ -588,8 +588,7 @@ func TestReadPasswordDisabledAutoCompleteCallback(t *testing.T) {
 	}
 }
 
-// ssh-chat: TestMakeRawState removed, the raw-mode helpers it tests are not
-// vendored.
+// ssh-chat: TestMakeRawState removed with the raw-mode helpers it tests.
 
 func TestOutputNewlines(t *testing.T) {
 	// \n should be changed to \r\n in terminal output.

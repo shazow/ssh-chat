@@ -25,14 +25,14 @@ func TestReadLineFullBuffer(t *testing.T) {
 	select {
 	case err := <-done:
 		if err != io.ErrShortBuffer {
-			t.Fatalf("ReadLine() returned %v, want %v", err, io.ErrShortBuffer)
+			t.Fatalf("ReadLine() error = %v, want %v", err, io.ErrShortBuffer)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("ReadLine() did not return")
 	}
 }
 
-func TestReadlineWordKeys(t *testing.T) {
+func TestAltWordKeys(t *testing.T) {
 	tests := []struct {
 		in   string
 		line string
@@ -45,7 +45,7 @@ func TestReadlineWordKeys(t *testing.T) {
 			c := &MockTerminal{toSend: []byte(test.in), bytesPerRead: j}
 			line, err := NewTerminal(c, "> ").ReadLine()
 			if err != nil || line != test.line {
-				t.Errorf("test %d (%d bytes per read): got %q, %v; want %q", i, j, line, err, test.line)
+				t.Errorf("test %d (%d bytes per read): ReadLine() = %q, %v; want %q", i, j, line, err, test.line)
 				break
 			}
 		}
@@ -61,7 +61,7 @@ func TestEnterClear(t *testing.T) {
 		t.Fatalf("ReadLine() = %q, %v; want %q", line, err, "hi")
 	}
 	if want := "> hi\x1b[2K\x1b[J"; string(c.received) != want {
-		t.Errorf("received %q, want %q", c.received, want)
+		t.Errorf("output = %q, want %q", c.received, want)
 	}
 }
 
