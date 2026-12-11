@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"sync"
 	"unicode/utf8"
-
-	"golang.org/x/text/width"
 )
 
 // EscapeCodes contains escape sequences that can be written to the terminal in
@@ -128,10 +126,7 @@ type Terminal struct {
 	// historyPending.
 	historyPending string
 
-	// enterClear will clear the input line on enter, instead of printing a
-	// new line after the input. It's useful for replacing the input with
-	// something else without echoing it.
-	enterClear bool
+	enterClear bool // ssh-chat: see SetEnterClear
 }
 
 // NewTerminal runs a VT100 terminal on the given ReadWriter. If the ReadWriter is
@@ -166,8 +161,6 @@ const (
 	keyRight
 	keyAltLeft
 	keyAltRight
-	keyAltF
-	keyAltB
 	keyHome
 	keyEnd
 	keyDeleteWord
@@ -257,13 +250,8 @@ func bytesToKey(b []byte, pasteActive bool) (rune, []byte) {
 		}
 	}
 
-	if !pasteActive && len(b) >= 2 && b[0] == keyEscape {
-		switch b[1] {
-		case 'f':
-			return keyAltF, b[2:]
-		case 'b':
-			return keyAltB, b[2:]
-		}
+	if key, rest, ok := bytesToReadlineKey(b, pasteActive); ok { // ssh-chat: Alt-B/Alt-F
+		return key, rest
 	}
 
 	if !pasteActive && len(b) >= 6 && bytes.Equal(b[:6], pasteStart) {
@@ -306,11 +294,7 @@ func (t *Terminal) moveCursorToPos(pos int) {
 		return
 	}
 
-	if pos > len(t.line) {
-		pos = len(t.line)
-	}
-
-	x := visualLength(t.prompt) + visualLength(t.line[:pos])
+	x := visualLength(t.prompt) + t.visualPos(pos) // ssh-chat: count wide runes
 	y := x / t.termWidth
 	x = x % t.termWidth
 
@@ -394,7 +378,7 @@ func (t *Terminal) setLine(newLine []rune, newPos int) {
 		for i := len(newLine); i < len(t.line); i++ {
 			t.writeLine(space)
 		}
-		t.line = newLine
+		t.line = newLine // ssh-chat: moveCursorToPos measures t.line
 		t.moveCursorToPos(newPos)
 	}
 	t.line = newLine
@@ -506,10 +490,7 @@ func visualLength(runes []rune) int {
 			inEscapeSeq = true
 		default:
 			length++
-			kind := width.LookupRune(r).Kind()
-			if kind == width.EastAsianFullwidth || kind == width.EastAsianWide {
-				length++
-			}
+			length += extraWidth(r) // ssh-chat: fullwidth CJK takes two cells
 		}
 	}
 
@@ -547,11 +528,11 @@ func (t *Terminal) handleKey(key rune) (line string, ok bool) {
 			return
 		}
 		t.eraseNPreviousChars(1)
-	case keyAltLeft, keyAltB:
+	case keyAltLeft:
 		// move left by a word.
 		t.pos -= t.countToLeftWord()
 		t.moveCursorToPos(t.pos)
-	case keyAltRight, keyAltF:
+	case keyAltRight:
 		// move right by a word.
 		t.pos += t.countToRightWord()
 		t.moveCursorToPos(t.pos)
@@ -607,30 +588,17 @@ func (t *Terminal) handleKey(key rune) (line string, ok bool) {
 			}
 		}
 	case keyEnter, keyLF:
-		line = string(t.line)
-		if t.enterClear {
-			// Clear line on enter instead of starting a new line.
-			reset := []rune{
-				// Clear whole line
-				keyEscape, '[', '2', 'K',
-				// Clear screen below (for any wrapped lines)
-				keyEscape, '[', 'J',
-			}
-			t.queue(reset)
-			// FIXME: This causes a slice out of bounds panic, but without it we
-			// get an offset with emojis
-			//   t.cursorX += len(reset)
-		} else {
-			// Pushing the line up resets the cursor to 0,0 and we render a
-			// fresh prompt.
-			t.moveCursorToPos(len(t.line))
-			t.queue([]rune("\r\n"))
-			t.cursorX = 0
-			t.cursorY = 0
+		if t.enterClear { // ssh-chat: see SetEnterClear
+			return t.clearOnEnter(), true
 		}
+		t.moveCursorToPos(len(t.line))
+		t.queue([]rune("\r\n"))
+		line = string(t.line)
 		ok = true
 		t.line = t.line[:0]
 		t.pos = 0
+		t.cursorX = 0
+		t.cursorY = 0
 		t.maxLine = 0
 	case keyDeleteWord:
 		// Delete zero or more spaces and then one or more characters.
@@ -923,7 +891,8 @@ func (t *Terminal) readLine() (line string, err error) {
 		// containing a partial key sequence
 		readBuf := t.inBuf[len(t.remainder):]
 		if len(readBuf) == 0 {
-			// A partial key sequence filled the buffer and can never complete.
+			// ssh-chat: a partial key sequence filled the buffer and can
+			// never complete; Read on an empty slice would spin.
 			t.remainder = nil
 			return "", io.ErrShortBuffer
 		}
@@ -1019,15 +988,6 @@ func (t *Terminal) SetSize(width, height int) error {
 	_, err := t.c.Write(t.outBuf)
 	t.outBuf = t.outBuf[:0]
 	return err
-}
-
-// SetEnterClear sets whether the input line should be cleared or echoed on
-// enter.
-func (t *Terminal) SetEnterClear(on bool) {
-	t.lock.Lock()
-	defer t.lock.Unlock()
-
-	t.enterClear = on
 }
 
 type pasteIndicatorError struct{}

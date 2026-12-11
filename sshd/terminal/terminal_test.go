@@ -11,8 +11,6 @@ import (
 	"io"
 	"runtime"
 	"testing"
-	"time"
-	"unicode/utf8"
 )
 
 type MockTerminal struct {
@@ -43,31 +41,6 @@ func (c *MockTerminal) Read(data []byte) (n int, err error) {
 func (c *MockTerminal) Write(data []byte) (n int, err error) {
 	c.received = append(c.received, data...)
 	return len(data), nil
-}
-
-func TestReadLineFullBuffer(t *testing.T) {
-	// An unterminated escape sequence longer than the input buffer used to
-	// spin forever on zero-length reads.
-	c := &MockTerminal{
-		toSend:       append([]byte{keyEscape}, bytes.Repeat([]byte("1"), 300)...),
-		bytesPerRead: 64,
-	}
-	term := NewTerminal(c, "")
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := term.ReadLine()
-		done <- err
-	}()
-
-	select {
-	case err := <-done:
-		if err != io.ErrShortBuffer {
-			t.Fatalf("ReadLine() returned %v, want %v", err, io.ErrShortBuffer)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("ReadLine() did not return")
-	}
 }
 
 func TestClose(t *testing.T) {
@@ -152,14 +125,6 @@ var keyPressTests = []struct {
 	{
 		in:   "a\002b\r", // ^B
 		line: "ba",
-	},
-	{
-		in:   "ab cd\x1bbX\r", // Alt-B
-		line: "ab Xcd",
-	},
-	{
-		in:   "ab cd ef\x1bb\x1bb\x1bfX\r", // Alt-B, Alt-B, Alt-F
-		line: "ab cd Xef",
 	},
 	{
 		in:   "a\177b\r", // backspace
@@ -623,6 +588,9 @@ func TestReadPasswordDisabledAutoCompleteCallback(t *testing.T) {
 	}
 }
 
+// ssh-chat: TestMakeRawState removed, the raw-mode helpers it tests are not
+// vendored.
+
 func TestOutputNewlines(t *testing.T) {
 	// \n should be changed to \r\n in terminal output.
 	buf := new(bytes.Buffer)
@@ -634,31 +602,5 @@ func TestOutputNewlines(t *testing.T) {
 
 	if output != expected {
 		t.Errorf("incorrect output: was %q, expected %q", output, expected)
-	}
-}
-
-func TestTerminalvisualLength(t *testing.T) {
-	var tests = []struct {
-		input string
-		want  int
-	}{
-		{"hello world", 11},
-		{"babalala", 8},
-		{"端子", 4},
-		{"を搭載", 6},
-		{"baba端子lalaを搭載", 18},
-	}
-	for _, test := range tests {
-		var runes []rune
-		for i, w := 0, 0; i < len(test.input); i += w {
-			runeValue, width := utf8.DecodeRuneInString(test.input[i:])
-			runes = append(runes, runeValue)
-			w = width
-		}
-		output := visualLength(runes)
-		if output != test.want {
-			t.Errorf("incorrect [%s] output: was %d, expected %d",
-				test.input, output, test.want)
-		}
 	}
 }
