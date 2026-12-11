@@ -94,9 +94,9 @@ type Terminal struct {
 }
 
 // inputFilter drops input bytes that upstream x/term acts on but ssh-chat
-// disables: ^C (ends ReadLine, which would disconnect the user) and LF
-// (submits the line, which turns a pasted block into one message per line).
-// Neither byte can occur inside a UTF-8 rune or an escape sequence.
+// disables: ^C (ends ReadLine, which would disconnect the user) and a bare LF
+// (submits the line, where the old terminal fork ignored it). Neither byte can
+// occur inside a UTF-8 rune or an escape sequence.
 type inputFilter struct {
 	io.ReadWriter
 }

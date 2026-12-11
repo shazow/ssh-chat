@@ -1,9 +1,9 @@
 package terminal
 
 // This file holds ssh-chat's changes to upstream golang.org/x/term (see NOTICE
-// for the version). terminal.go is upstream with the package renamed and a few
-// hooks into this file, each marked with an "ssh-chat:" comment. To rebase,
-// copy upstream terminal.go and re-add the marked lines.
+// for the version). terminal.go and terminal_test.go are upstream with the
+// package renamed and a few changes, each marked with an "ssh-chat:" comment.
+// To rebase, copy the upstream files and re-apply the marked changes.
 
 import "golang.org/x/text/width"
 

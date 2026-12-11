@@ -891,7 +891,7 @@ func (t *Terminal) readLine() (line string, err error) {
 		// containing a partial key sequence
 		readBuf := t.inBuf[len(t.remainder):]
 		if len(readBuf) == 0 {
-			// ssh-chat: an unfinished key sequence filled inBuf, Read would spin.
+			// ssh-chat: an unfinished key sequence filled inBuf; Read would spin.
 			t.remainder = nil
 			return "", io.ErrShortBuffer
 		}
