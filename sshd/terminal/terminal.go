@@ -900,6 +900,11 @@ func (t *Terminal) readLine() (line string, err error) {
 		// t.remainder is a slice at the beginning of t.inBuf
 		// containing a partial key sequence
 		readBuf := t.inBuf[len(t.remainder):]
+		if len(readBuf) == 0 {
+			// A partial key sequence filled the buffer and can never complete.
+			t.remainder = nil
+			return "", io.ErrShortBuffer
+		}
 
 		t.lock.Unlock()
 		n, readErr := t.c.Read(readBuf)

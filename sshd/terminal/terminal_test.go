@@ -11,6 +11,7 @@ import (
 	"io"
 	"runtime"
 	"testing"
+	"time"
 )
 
 type MockTerminal struct {
@@ -41,6 +42,31 @@ func (c *MockTerminal) Read(data []byte) (n int, err error) {
 func (c *MockTerminal) Write(data []byte) (n int, err error) {
 	c.received = append(c.received, data...)
 	return len(data), nil
+}
+
+func TestReadLineFullBuffer(t *testing.T) {
+	// An unterminated escape sequence longer than the input buffer used to
+	// spin forever on zero-length reads.
+	c := &MockTerminal{
+		toSend:       append([]byte{keyEscape}, bytes.Repeat([]byte("1"), 300)...),
+		bytesPerRead: 64,
+	}
+	term := NewTerminal(c, "")
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := term.ReadLine()
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err != io.ErrShortBuffer {
+			t.Fatalf("ReadLine() returned %v, want %v", err, io.ErrShortBuffer)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ReadLine() did not return")
+	}
 }
 
 func TestClose(t *testing.T) {
