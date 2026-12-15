@@ -21,13 +21,17 @@ type apronBind struct {
 }
 
 // parseApronBind reads --apron-bind: a host and port, such as
-// 127.0.0.1:8080, serves ws at /ws; a ws URL, such as ws://:8080/chat,
+// 127.0.0.1:8080, serves ws at /ws; a domain alone, such as ssh.chat, is
+// wss://ssh.chat/; a ws URL, such as ws://:8080/chat,
 // serves ws at its path; and a wss URL, such as wss://ssh.chat/, serves
 // wss at its path, on port 443 unless it names one, with a Let's Encrypt
 // certificate for its host.
 func parseApronBind(bind string) (apronBind, error) {
 	u, err := url.Parse(bind)
 	if !strings.Contains(bind, "://") {
+		if !strings.Contains(bind, ":") && strings.Contains(bind, ".") {
+			return parseApronBind("wss://" + bind + "/")
+		}
 		// A host and port, as before URLs.
 		if _, _, err := net.SplitHostPort(bind); err != nil {
 			return apronBind{}, fmt.Errorf("use a host and port, such as 127.0.0.1:8080, or a ws or wss URL, such as wss://ssh.chat/")
