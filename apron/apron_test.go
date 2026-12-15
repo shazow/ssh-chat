@@ -1204,4 +1204,13 @@ func TestBrowserGoesToLinkPage(t *testing.T) {
 		t.Fatalf("no WebSocket at the root: %v", err)
 	}
 	ws.CloseNow()
+	// Only the root is the WebSocket's address.
+	resp, err := noRedirect.Get(ts.URL + "/favicon.ico")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET /favicon.ico with Path /: %d to %q, want 404", resp.StatusCode, resp.Header.Get("Location"))
+	}
 }

@@ -238,7 +238,13 @@ func (g *Gateway) Server() *server.Server { return g.server }
 // chooses an app to open the chat in.
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle(g.path, g.server)
+	// Only the path itself: a path that ends in / would serve everything
+	// under it, such as /favicon.ico under /.
+	pattern := g.path
+	if strings.HasSuffix(pattern, "/") {
+		pattern += "{$}"
+	}
+	mux.Handle(pattern, g.server)
 	if g.path != "/" {
 		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 			address, err := url.Parse(server.Address(r))
