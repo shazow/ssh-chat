@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -60,7 +61,8 @@ func parseApronBind(bind string) (apronBind, error) {
 // listenAndAddress opens b's listener, and returns the address clients
 // connect to: with a domain, over TLS with certificates from Let's
 // Encrypt, which it answers for on the same port (TLS-ALPN-01), and caches
-// in the user's cache directory.
+// in the user's cache directory. On port 443, it also redirects http on
+// port 80 to https.
 func (b apronBind) listenAndAddress() (net.Listener, string, error) {
 	l, err := net.Listen("tcp", b.listen)
 	if err != nil {
@@ -82,6 +84,9 @@ func (b apronBind) listenAndAddress() (net.Listener, string, error) {
 	address := "wss://" + b.domain
 	if _, port, _ := net.SplitHostPort(b.listen); port != "443" {
 		address += ":" + port
+	} else {
+		// http:// goes to https://, at the same path; best effort.
+		go func() { fmt.Fprintln(os.Stderr, http.ListenAndServe(":80", m.HTTPHandler(nil))) }()
 	}
 	return tls.NewListener(l, m.TLSConfig()), address + b.path, nil
 }
