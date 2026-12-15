@@ -39,7 +39,7 @@
 // when the name is taken, with a user_id of the gateway's own, which the
 // server tells it of (Bot.Identity); its Data is the gateway's.
 //
-//	local := gateway.Server().BotDialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}})
+//	local := gateway.Server().Dialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}})
 //	echo, err := bot.Start(local, bot.Options{
 //		OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) { ... },
 //	})
@@ -51,6 +51,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -95,6 +96,8 @@ type Config struct {
 	// "*" allows any. Clients that are not browsers send no origin, and
 	// are always let in.
 	Origins []string
+	// Path is where Handler serves the WebSocket: /ws when empty.
+	Path string
 	// watchInterval, a test's, replaces the default watchInterval.
 	watchInterval time.Duration
 }
@@ -105,9 +108,11 @@ type Gateway struct {
 	auth    *sshchat.Auth
 	history *message.History
 	version string
-	server  *server.Server
-	clock   server.Clock
-	ids     server.MessageIDs[msgKey]
+	// path is where Handler serves the WebSocket (Config.Path).
+	path   string
+	server *server.Server
+	clock  server.Clock
+	ids    server.MessageIDs[msgKey]
 	// room is the room_id of ssh-chat's room, the server's only room
 	// (server.Config.OnlyRoom), which refuses a request that names another.
 	//
@@ -156,6 +161,7 @@ func New(config Config) *Gateway {
 		auth:    config.Auth,
 		history: config.History,
 		version: config.Version,
+		path:    cmp.Or(config.Path, "/ws"),
 		userIDs: make(map[*message.User]string),
 		users:   make(map[string]*message.User),
 		members: make(map[*message.User]*server.Conn),
@@ -188,6 +194,9 @@ func New(config Config) *Gateway {
 		OnDisconnect: g.disconnected,
 		CheckOrigin:  checkOrigin,
 		OnlyRoom:     g.room,
+		// A browser that opens the address goes to Apron's link page,
+		// which offers apps to open the chat in.
+		Browser: server.BrowserLink(apron.LinkPage),
 	})
 	g.server.Handle(commands.ListMethod, router.ListHandler())
 	g.stop = make(chan struct{})
@@ -224,14 +233,24 @@ func (g *Gateway) watch(interval time.Duration) {
 // documentation), and methods of a program's own (server.Server.Handle).
 func (g *Gateway) Server() *server.Server { return g.server }
 
-// Handler serves the WebSocket endpoint at /ws, and a line for browsers at
-// /.
+// Handler serves the WebSocket at Config.Path. A browser that opens it,
+// or the root, goes to Apron's link page with its address, where it
+// chooses an app to open the chat in.
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("/ws", g.server)
-	mux.HandleFunc("/{$}", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintln(w, "ssh-chat speaks the Apron protocol at /ws")
-	})
+	mux.Handle(g.path, g.server)
+	if g.path != "/" {
+		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+			address, err := url.Parse(server.Address(r))
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			address.Path = g.path
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, apron.Link{Server: address.String()}.URL(apron.LinkPage), http.StatusFound)
+		})
+	}
 	return mux
 }
 
