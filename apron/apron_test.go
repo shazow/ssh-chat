@@ -1024,7 +1024,7 @@ func TestBot(t *testing.T) {
 	ada, _ := c.signIn("ada")
 
 	heard := make(chan apron.Message, 10)
-	echo, err := bot.Start(c.gateway.Server().BotDialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}}), bot.Options{
+	echo, err := bot.Start(c.gateway.Server().Dialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}}), bot.Options{
 		OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) {
 			said, ok := strings.CutPrefix(m.Body.Text, "echo: ")
 			if !b.Addressed(m) || !ok {
@@ -1065,7 +1065,7 @@ func TestBot(t *testing.T) {
 	// before the result; ssh-chat knows it as a local Apron client. A bot
 	// is handed them on a goroutine of its own, maybe after the result.
 	notices := make(chan string, 10)
-	probe, err := bot.Start(c.gateway.Server().BotDialer(server.LocalOptions{User: apron.User{UserID: "probe", Name: "probe"}}), bot.Options{
+	probe, err := bot.Start(c.gateway.Server().Dialer(server.LocalOptions{User: apron.User{UserID: "probe", Name: "probe"}}), bot.Options{
 		OnMessage: func(_ context.Context, _ *bot.Bot, m apron.Message) {
 			if m.From.UserID == apron.PrivateIdentity.UserID {
 				notices <- m.Body.Text
@@ -1162,4 +1162,46 @@ func TestWriteMentions(t *testing.T) {
 			t.Errorf("%q: %q, want %q", c.text, got, c.want)
 		}
 	}
+}
+
+// A browser that opens the chat's address, or the root, goes to Apron's
+// link page with the WebSocket address, where it chooses an app; a
+// WebSocket still opens there, also at the root (Config.Path "/").
+func TestBrowserGoesToLinkPage(t *testing.T) {
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	location := func(t *testing.T, url string) string {
+		t.Helper()
+		resp, err := noRedirect.Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusFound {
+			t.Fatalf("GET %s: %d, want 302", url, resp.StatusCode)
+		}
+		return resp.Header.Get("Location")
+	}
+
+	c := newChat(t)
+	web := "http" + strings.TrimPrefix(strings.TrimSuffix(c.wsURL, "/ws"), "ws")
+	for _, path := range []string{"/", "/ws"} {
+		if got, want := location(t, web+path), "https://link.apron.chat/#server="+c.wsURL; got != want {
+			t.Errorf("GET %s: to %q, want %q", path, got, want)
+		}
+	}
+
+	host := sshchat.NewHost(nil, sshchat.NewAuth())
+	gateway := New(Config{Host: host, Path: "/"})
+	ts := httptest.NewServer(gateway.Handler())
+	defer ts.Close()
+	defer gateway.Shutdown(context.Background())
+	address := "ws" + strings.TrimPrefix(ts.URL, "http") + "/"
+	if got, want := location(t, ts.URL+"/"), "https://link.apron.chat/#server="+address; got != want {
+		t.Errorf("GET / with Path /: to %q, want %q", got, want)
+	}
+	ws, _, err := websocket.Dial(within(t), address, nil)
+	if err != nil {
+		t.Fatalf("no WebSocket at the root: %v", err)
+	}
+	ws.CloseNow()
 }
