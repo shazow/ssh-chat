@@ -69,7 +69,7 @@ func newChat(t *testing.T, origins ...string) *testChat {
 	})
 	return &testChat{
 		t: t, auth: auth, host: host, gateway: gateway,
-		sshAddr: listener.Addr().String(), wsURL: "ws" + strings.TrimPrefix(web.URL, "http") + "/ws",
+		sshAddr: listener.Addr().String(), wsURL: "ws" + strings.TrimPrefix(web.URL, "http") + "/",
 	}
 }
 
@@ -1164,53 +1164,25 @@ func TestWriteMentions(t *testing.T) {
 	}
 }
 
-// A browser that opens the chat's address, or the root, goes to Apron's
-// link page with the WebSocket address, where it chooses an app; a
-// WebSocket still opens there, also at the root (Config.Path "/").
+// A browser that opens the chat's address, the root, goes to Apron's link
+// page with it, where it chooses an app; other paths are not found.
 func TestBrowserGoesToLinkPage(t *testing.T) {
 	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	location := func(t *testing.T, url string) string {
-		t.Helper()
-		resp, err := noRedirect.Get(url)
+	c := newChat(t)
+	web := "http" + strings.TrimPrefix(c.wsURL, "ws")
+	for path, want := range map[string]int{"/": http.StatusFound, "/favicon.ico": http.StatusNotFound} {
+		resp, err := noRedirect.Get(web + strings.TrimPrefix(path, "/"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusFound {
-			t.Fatalf("GET %s: %d, want 302", url, resp.StatusCode)
+		if resp.StatusCode != want {
+			t.Errorf("GET %s: %d, want %d", path, resp.StatusCode, want)
 		}
-		return resp.Header.Get("Location")
-	}
-
-	c := newChat(t)
-	web := "http" + strings.TrimPrefix(strings.TrimSuffix(c.wsURL, "/ws"), "ws")
-	for _, path := range []string{"/", "/ws"} {
-		if got, want := location(t, web+path), "https://link.apron.chat/#server="+c.wsURL; got != want {
-			t.Errorf("GET %s: to %q, want %q", path, got, want)
+		if want == http.StatusFound {
+			if got, want := resp.Header.Get("Location"), "https://link.apron.chat/#server="+c.wsURL; got != want {
+				t.Errorf("GET %s: to %q, want %q", path, got, want)
+			}
 		}
-	}
-
-	host := sshchat.NewHost(nil, sshchat.NewAuth())
-	gateway := New(Config{Host: host, Path: "/"})
-	ts := httptest.NewServer(gateway.Handler())
-	defer ts.Close()
-	defer gateway.Shutdown(context.Background())
-	address := "ws" + strings.TrimPrefix(ts.URL, "http") + "/"
-	if got, want := location(t, ts.URL+"/"), "https://link.apron.chat/#server="+address; got != want {
-		t.Errorf("GET / with Path /: to %q, want %q", got, want)
-	}
-	ws, _, err := websocket.Dial(within(t), address, nil)
-	if err != nil {
-		t.Fatalf("no WebSocket at the root: %v", err)
-	}
-	ws.CloseNow()
-	// Only the root is the WebSocket's address.
-	resp, err := noRedirect.Get(ts.URL + "/favicon.ico")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound {
-		t.Errorf("GET /favicon.ico with Path /: %d to %q, want 404", resp.StatusCode, resp.Header.Get("Location"))
 	}
 }

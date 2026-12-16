@@ -5,99 +5,71 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
+	protocol "github.com/apron-chat/apron-server-go/apron"
 	"golang.org/x/crypto/acme/autocert"
 )
 
-// apronBind is where --apron-bind serves the chat over Apron.
+// apronBind is where --apron-bind serves the chat over Apron, at the root.
 type apronBind struct {
 	listen string // the address to listen on
-	path   string // where the WebSocket is
 	domain string // with wss, the domain a certificate is got for
 }
 
 // parseApronBind reads --apron-bind: a host and port, such as
-// 127.0.0.1:8080, serves ws at /ws; a domain alone, such as ssh.chat, is
-// wss://ssh.chat/; a ws URL, such as ws://:8080/chat,
-// serves ws at its path; and a wss URL, such as wss://ssh.chat/, serves
-// wss at its path, on port 443 unless it names one, with a Let's Encrypt
-// certificate for its host.
+// 127.0.0.1:8080, serves ws; a domain, such as ssh.chat or wss://ssh.chat,
+// serves wss on port 443.
 func parseApronBind(bind string) (apronBind, error) {
-	u, err := url.Parse(bind)
-	if !strings.Contains(bind, "://") {
-		if !strings.Contains(bind, ":") && strings.Contains(bind, ".") {
-			return parseApronBind("wss://" + bind + "/")
-		}
-		// A host and port, as before URLs.
-		if _, _, err := net.SplitHostPort(bind); err != nil {
-			return apronBind{}, fmt.Errorf("use a host and port, such as 127.0.0.1:8080, or a ws or wss URL, such as wss://ssh.chat/")
-		}
-		return apronBind{listen: bind, path: "/ws"}, nil
+	if domain, ok := strings.CutPrefix(bind, "wss://"); ok {
+		bind = strings.TrimSuffix(domain, "/")
+	} else if _, _, err := net.SplitHostPort(bind); err == nil && !strings.Contains(bind, "/") {
+		return apronBind{listen: bind}, nil
 	}
-	if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") {
-		return apronBind{}, fmt.Errorf("use a ws or wss URL, such as wss://ssh.chat/, or a host and port")
+	if !strings.Contains(bind, ".") || strings.ContainsAny(bind, ":/?#@") || net.ParseIP(bind) != nil {
+		return apronBind{}, fmt.Errorf("use a host and port, such as 127.0.0.1:8080, or a domain, such as ssh.chat")
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
-		return apronBind{}, fmt.Errorf("use a ws or wss URL without user, query, or fragment")
-	}
-	b := apronBind{path: u.EscapedPath()}
-	if b.path == "" {
-		b.path = "/"
-	}
-	port := u.Port()
-	if u.Scheme == "wss" {
-		b.domain = u.Hostname()
-		if b.domain == "" || net.ParseIP(b.domain) != nil {
-			return apronBind{}, fmt.Errorf("a wss URL names the domain to get a certificate for, such as wss://ssh.chat/")
-		}
-		// It listens on every interface: the domain is for the certificate.
-		b.listen = net.JoinHostPort("", cmpOr(port, "443"))
-	} else {
-		b.listen = net.JoinHostPort(u.Hostname(), cmpOr(port, "80"))
-	}
-	return b, nil
+	return apronBind{listen: ":443", domain: bind}, nil
 }
 
-// listenAndAddress opens b's listener, and returns the address clients
-// connect to: with a domain, over TLS with certificates from Let's
-// Encrypt, which it answers for on the same port (TLS-ALPN-01), and caches
-// in the user's cache directory. On port 443, it also redirects http on
-// port 80 to https.
-func (b apronBind) listenAndAddress() (net.Listener, string, error) {
+// open opens b's listener, and prints where it serves. With a domain, it
+// serves TLS with certificates from Let's Encrypt, which it answers for on
+// the same port (TLS-ALPN-01) and caches in the user's cache directory,
+// and redirects http on port 80 to https.
+func (b apronBind) open() (net.Listener, error) {
 	l, err := net.Listen("tcp", b.listen)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if b.domain == "" {
-		return l, "ws://" + l.Addr().String() + b.path, nil
+		host, port, _ := net.SplitHostPort(l.Addr().String())
+		if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
+			host = "localhost"
+		}
+		host = net.JoinHostPort(host, port)
+		printApron("ws://"+host+"/", "http://"+host+"/")
+		return l, nil
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		l.Close()
-		return nil, "", fmt.Errorf("no directory to cache certificates in: %w", err)
+		return nil, fmt.Errorf("no directory to cache certificates in: %w", err)
 	}
 	m := &autocert.Manager{
 		Prompt:     autocert.AcceptTOS,
 		HostPolicy: autocert.HostWhitelist(b.domain),
 		Cache:      autocert.DirCache(filepath.Join(cache, "ssh-chat", "autocert")),
 	}
-	address := "wss://" + b.domain
-	if _, port, _ := net.SplitHostPort(b.listen); port != "443" {
-		address += ":" + port
-	} else {
-		// http:// goes to https://, at the same path; best effort.
-		go func() { fmt.Fprintln(os.Stderr, http.ListenAndServe(":80", m.HTTPHandler(nil))) }()
-	}
-	return tls.NewListener(l, m.TLSConfig()), address + b.path, nil
+	// Best effort: a port 80 that does not open is only logged.
+	go func() { fmt.Fprintln(os.Stderr, http.ListenAndServe(":80", m.HTTPHandler(nil))) }()
+	printApron("wss://"+b.domain+"/", "https://"+b.domain+"/ (and http://"+b.domain+"/, which redirects to it)")
+	return tls.NewListener(l, m.TLSConfig()), nil
 }
 
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
+func printApron(address, web string) {
+	fmt.Printf("Listening for Apron connections on %s\n", address)
+	fmt.Printf("Serving %s for browsers, which go to the link below\n", web)
+	fmt.Printf("Open the chat in an Apron app: %s\n", protocol.Link{Server: address}.URL(protocol.LinkPage))
 }
