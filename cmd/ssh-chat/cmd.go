@@ -41,7 +41,7 @@ type Options struct {
 	Whitelist  string   `long:"whitelist" dexcription:"Old name for allowlist option"`
 	Passphrase string   `long:"unsafe-passphrase" description:"Require an interactive passphrase to connect. Allowlist feature is more secure."`
 
-	ApronBind string `long:"apron-bind" description:"Also serve the chat over the Apron protocol, with its WebSocket at /: on a host and port, such as 127.0.0.1:8080; or on a domain, such as ssh.chat (or wss://ssh.chat), over TLS on port 443 with a Let's Encrypt certificate, and port 80 redirecting to https."`
+	ApronBind string `long:"apron-bind" description:"Host and port, or domain, to also serve the chat to Apron clients on, such as 127.0.0.1:8080 or ssh.chat. A domain gets a Let's Encrypt certificate on port 443. Clients from any website may connect."`
 
 	RequirePubkey bool `long:"require-pubkey" description:"Refuse connections that do not present a public key, so every user has a key fingerprint. Any key is accepted. Has no effect with --unsafe-passphrase."`
 }
