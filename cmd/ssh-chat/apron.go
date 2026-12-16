@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	protocol "github.com/apron-chat/apron-server-go/apron"
+	"github.com/shazow/ssh-chat/apron"
 	"golang.org/x/crypto/acme/autocert"
 )
 
@@ -32,6 +33,19 @@ func parseApronBind(bind string) (apronBind, error) {
 		return apronBind{}, fmt.Errorf("use a host and port, such as 127.0.0.1:8080, or a domain, such as ssh.chat")
 	}
 	return apronBind{listen: ":443", domain: bind}, nil
+}
+
+// room is the room_id of the chat: its domain, such as ssh.chat, or the
+// host of a host and port, such as chat.example:8080, when it is one, and
+// else apron.DefaultRoom.
+func (b apronBind) room() string {
+	if b.domain != "" {
+		return b.domain
+	}
+	if host, _, _ := net.SplitHostPort(b.listen); strings.Contains(host, ".") && net.ParseIP(host) == nil {
+		return host
+	}
+	return apron.DefaultRoom
 }
 
 // open opens b's listener, and prints where it serves. With a domain, it

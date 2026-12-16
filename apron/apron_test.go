@@ -40,7 +40,7 @@ type testChat struct {
 	wsURL   string
 }
 
-func newChat(t *testing.T, origins ...string) *testChat {
+func newChat(t *testing.T) *testChat {
 	t.Helper()
 	key, err := sshd.NewRandomSigner(1024)
 	if err != nil {
@@ -57,7 +57,7 @@ func newChat(t *testing.T, origins ...string) *testChat {
 	go host.Serve()
 	// The watch runs often, so that a test sees a change it alone notices,
 	// such as of a member's op, soon.
-	gateway := New(Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: "test", Origins: origins, watchInterval: 10 * time.Millisecond})
+	gateway := New(Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: "test", watchInterval: 10 * time.Millisecond})
 	gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(100, time.Second) }
 	web := httptest.NewServer(gateway.Handler())
 	t.Cleanup(func() {
@@ -940,25 +940,20 @@ func TestFailedJoinLeavesTheConnectionOpen(t *testing.T) {
 	expect(t, ada, said("made it"))
 }
 
-func TestOrigins(t *testing.T) {
-	for _, tc := range []struct {
-		origins []string
-		origin  string
-		ok      bool
-	}{
-		{nil, "https://web.example", false},
-		{[]string{"https://web.example"}, "https://web.example", true},
-		{[]string{"https://web.example"}, "https://evil.example", false},
-		{[]string{"*"}, "https://evil.example", true},
-	} {
-		c := newChat(t, tc.origins...)
-		ws, _, err := websocket.Dial(within(t), c.wsURL, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {tc.origin}}})
-		if ws != nil {
-			ws.CloseNow()
+// Any web app may connect, as one without an origin does.
+func TestAnyOrigin(t *testing.T) {
+	c := newChat(t)
+	for _, origin := range []string{"", "https://web.apron.chat", "https://other.example"} {
+		header := http.Header{}
+		if origin != "" {
+			header.Set("Origin", origin)
 		}
-		if (err == nil) != tc.ok {
-			t.Errorf("origins %v, origin %s: %v", tc.origins, tc.origin, err)
+		ws, _, err := websocket.Dial(within(t), c.wsURL, &websocket.DialOptions{HTTPHeader: header})
+		if err != nil {
+			t.Errorf("origin %q: %v", origin, err)
+			continue
 		}
+		ws.CloseNow()
 	}
 }
 
