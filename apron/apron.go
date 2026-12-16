@@ -90,11 +90,6 @@ type Config struct {
 	// Room is the room_id of ssh-chat's room: DefaultRoom when empty, and
 	// else a valid ID (apron.ValidID).
 	Room string
-	// Origins are the web origins whose pages may open an Apron WebSocket,
-	// such as https://web.apron.chat, as patterns of server.OriginPatterns;
-	// "*" allows any. Clients that are not browsers send no origin, and
-	// are always let in.
-	Origins []string
 	// watchInterval, a test's, replaces the default watchInterval.
 	watchInterval time.Duration
 }
@@ -175,7 +170,6 @@ func New(config Config) *Gateway {
 	g.roomLogID = g.clock.Next()
 	g.roomCreated, g.topic = g.roomLogID, g.host.Topic()
 	g.log.init()
-	checkOrigin := server.OriginPatterns(config.Origins...)
 	router := g.newRouter(g.host.Commands())
 	g.server = server.New(g, server.Config{
 		Messages:     g,
@@ -186,8 +180,10 @@ func New(config Config) *Gateway {
 		Status:       g,
 		OnConnect:    g.connected,
 		OnDisconnect: g.disconnected,
-		CheckOrigin:  checkOrigin,
-		OnlyRoom:     g.room,
+		// Any web app may connect, as apps outside a browser do: sign-in
+		// is as a guest, with nothing of a visitor's for a page to use.
+		CheckOrigin: server.AnyOrigin,
+		OnlyRoom:    g.room,
 		// A browser that opens the address goes to Apron's link page,
 		// which offers apps to open the chat in.
 		Browser: server.BrowserLink(apron.LinkPage),

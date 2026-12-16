@@ -41,8 +41,7 @@ type Options struct {
 	Whitelist  string   `long:"whitelist" dexcription:"Old name for allowlist option"`
 	Passphrase string   `long:"unsafe-passphrase" description:"Require an interactive passphrase to connect. Allowlist feature is more secure."`
 
-	ApronBind    string   `long:"apron-bind" description:"Also serve the chat over the Apron protocol, with its WebSocket at /: on a host and port, such as 127.0.0.1:8080; or on a domain, such as ssh.chat (or wss://ssh.chat), over TLS on port 443 with a Let's Encrypt certificate, and port 80 redirecting to https."`
-	ApronOrigins []string `long:"apron-origin" default:"https://web.apron.chat" description:"Origin of a web app allowed to open an Apron WebSocket, such as https://web.apron.chat, the hosted web client that link.apron.chat offers. Repeatable; '*' allows any. Setting it replaces the default."`
+	ApronBind string `long:"apron-bind" description:"Also serve the chat over the Apron protocol, with its WebSocket at /: on a host and port, such as 127.0.0.1:8080; or on a domain, such as ssh.chat (or wss://ssh.chat), over TLS on port 443 with a Let's Encrypt certificate, and port 80 redirecting to https."`
 
 	RequirePubkey bool `long:"require-pubkey" description:"Refuse connections that do not present a public key, so every user has a key fingerprint. Any key is accepted. Has no effect with --unsafe-passphrase."`
 }
@@ -200,7 +199,7 @@ func main() {
 		if err != nil {
 			fail(9, "Invalid --apron-bind %q: %v\n", options.ApronBind, err)
 		}
-		gateway := apron.New(apron.Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: Version, Origins: options.ApronOrigins})
+		gateway := apron.New(apron.Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: Version, Room: bind.room()})
 		apronListener, err := bind.open()
 		if err != nil {
 			fail(9, "Failed to listen for Apron on socket: %v\n", err)
