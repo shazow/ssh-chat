@@ -41,7 +41,7 @@ type Options struct {
 	Whitelist  string   `long:"whitelist" dexcription:"Old name for allowlist option"`
 	Passphrase string   `long:"unsafe-passphrase" description:"Require an interactive passphrase to connect. Allowlist feature is more secure."`
 
-	ApronBind string `long:"apron-bind" description:"Host and port, or domain with AutoTLS, to serve Apron clients on, such as :8080 or ssh.chat. Any origin may connect."`
+	ApronBind string `long:"apron-bind" description:"Host and port, or domain with AutoTLS, to serve apron.chat clients on, such as :8080 or ssh.chat. Any origin may connect."`
 
 	RequirePubkey bool `long:"require-pubkey" description:"Refuse connections that do not present a public key, so every user has a key fingerprint. Any key is accepted. Has no effect with --unsafe-passphrase."`
 }
