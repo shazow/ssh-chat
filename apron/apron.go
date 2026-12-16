@@ -51,7 +51,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -96,8 +95,6 @@ type Config struct {
 	// "*" allows any. Clients that are not browsers send no origin, and
 	// are always let in.
 	Origins []string
-	// Path is where Handler serves the WebSocket: /ws when empty.
-	Path string
 	// watchInterval, a test's, replaces the default watchInterval.
 	watchInterval time.Duration
 }
@@ -108,11 +105,9 @@ type Gateway struct {
 	auth    *sshchat.Auth
 	history *message.History
 	version string
-	// path is where Handler serves the WebSocket (Config.Path).
-	path   string
-	server *server.Server
-	clock  server.Clock
-	ids    server.MessageIDs[msgKey]
+	server  *server.Server
+	clock   server.Clock
+	ids     server.MessageIDs[msgKey]
 	// room is the room_id of ssh-chat's room, the server's only room
 	// (server.Config.OnlyRoom), which refuses a request that names another.
 	//
@@ -161,7 +156,6 @@ func New(config Config) *Gateway {
 		auth:    config.Auth,
 		history: config.History,
 		version: config.Version,
-		path:    cmp.Or(config.Path, "/ws"),
 		userIDs: make(map[*message.User]string),
 		users:   make(map[string]*message.User),
 		members: make(map[*message.User]*server.Conn),
@@ -233,30 +227,12 @@ func (g *Gateway) watch(interval time.Duration) {
 // documentation), and methods of a program's own (server.Server.Handle).
 func (g *Gateway) Server() *server.Server { return g.server }
 
-// Handler serves the WebSocket at Config.Path. A browser that opens it,
-// or the root, goes to Apron's link page with its address, where it
-// chooses an app to open the chat in.
+// Handler serves the WebSocket at the root. A browser that opens it goes
+// to Apron's link page with its address, where it chooses an app to open
+// the chat in; other paths are not found.
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
-	// Only the path itself: a path that ends in / would serve everything
-	// under it, such as /favicon.ico under /.
-	pattern := g.path
-	if strings.HasSuffix(pattern, "/") {
-		pattern += "{$}"
-	}
-	mux.Handle(pattern, g.server)
-	if g.path != "/" {
-		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-			address, err := url.Parse(server.Address(r))
-			if err != nil {
-				http.NotFound(w, r)
-				return
-			}
-			address.Path = g.path
-			w.Header().Set("Cache-Control", "no-store")
-			http.Redirect(w, r, apron.Link{Server: address.String()}.URL(apron.LinkPage), http.StatusFound)
-		})
-	}
+	mux.Handle("/{$}", g.server)
 	return mux
 }
 
