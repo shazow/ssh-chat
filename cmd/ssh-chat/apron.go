@@ -78,12 +78,13 @@ func (b apronBind) open() (net.Listener, error) {
 	}
 	// Best effort: a port 80 that does not open is only logged.
 	go func() { fmt.Fprintln(os.Stderr, http.ListenAndServe(":80", m.HTTPHandler(nil))) }()
-	printApron("wss://"+b.domain+"/", "https://"+b.domain+"/ (and http://"+b.domain+"/, which redirects to it)")
+	printApron("wss://"+b.domain+"/", "https://"+b.domain+"/", "http://"+b.domain+"/")
 	return tls.NewListener(l, m.TLSConfig()), nil
 }
 
-func printApron(address, web string) {
-	fmt.Printf("Listening for Apron connections on %s\n", address)
-	fmt.Printf("Serving %s for browsers, which go to the link below\n", web)
-	fmt.Printf("Open the chat in an Apron app: %s\n", protocol.Link{Server: address}.URL(protocol.LinkPage))
+// printApron prints where it serves apron.chat clients, and the browsers
+// that open web, which go to link.apron.chat.
+func printApron(address string, web ...string) {
+	fmt.Printf("Listening for apron.chat on %s\n", address)
+	fmt.Printf("Serving %s with a redirect to %s\n", strings.Join(web, " and "), protocol.Link{Server: address}.URL(protocol.LinkPage))
 }
