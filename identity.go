@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shazow/ssh-chat/chat"
@@ -16,9 +17,13 @@ import (
 // Identity is a container for everything that identifies a client.
 type Identity struct {
 	sshd.Connection
-	id      string
-	symbol  string // symbol is displayed as a prefix to the name
 	created time.Time
+
+	// mu guards id and symbol, which a rename changes while others read
+	// them, such as to show the user's messages.
+	mu     sync.RWMutex
+	id     string
+	symbol string // symbol is displayed as a prefix to the name
 }
 
 // NewIdentity returns a new identity object from an sshd.Connection.
@@ -31,12 +36,16 @@ func NewIdentity(conn sshd.Connection) *Identity {
 }
 
 // ID returns the name for the Identity
-func (i Identity) ID() string {
+func (i *Identity) ID() string {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
 	return i.id
 }
 
 // SetID Changes the Identity's name
 func (i *Identity) SetID(id string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
 	i.id = id
 }
 
@@ -46,11 +55,15 @@ func (i *Identity) SetName(name string) {
 }
 
 func (i *Identity) SetSymbol(symbol string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
 	i.symbol = symbol
 }
 
 // Name returns the name for the Identity
-func (i Identity) Name() string {
+func (i *Identity) Name() string {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
 	if i.symbol != "" {
 		return i.symbol + " " + i.id
 	}
@@ -58,7 +71,7 @@ func (i Identity) Name() string {
 }
 
 // Whois returns a whois description for non-admin users.
-func (i Identity) Whois(room *chat.Room) string {
+func (i *Identity) Whois(room *chat.Room) string {
 	fingerprint := "(no public key)"
 	if i.PublicKey() != nil {
 		fingerprint = sshd.Fingerprint(i.PublicKey())
@@ -80,7 +93,7 @@ func (i Identity) Whois(room *chat.Room) string {
 }
 
 // WhoisAdmin returns a whois description for admin users.
-func (i Identity) WhoisAdmin(room *chat.Room) string {
+func (i *Identity) WhoisAdmin(room *chat.Room) string {
 	ip, _, _ := net.SplitHostPort(i.RemoteAddr().String())
 	fingerprint := "(no public key)"
 	if i.PublicKey() != nil {
