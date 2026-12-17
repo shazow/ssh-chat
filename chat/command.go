@@ -444,11 +444,9 @@ func InitCommands(c *Commands) {
 			}
 
 			var focused []string
-			for _, name := range strings.Split(ids, " ") {
-				id := sanitize.Name(name)
-				if id == "" {
-					continue // Skip
-				}
+			// Names are kept as typed: one the server assigned, such as
+			// bob@example.com, has characters a user cannot choose.
+			for _, id := range strings.Fields(ids) {
 				focused = append(focused, id)
 				if err := msg.From().Focused.Set(set.Itemize(id, set.ZeroValue)); err != nil {
 					return err

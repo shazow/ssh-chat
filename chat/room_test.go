@@ -504,3 +504,38 @@ func TestRoomNamesPrefix(t *testing.T) {
 		t.Errorf("got: %q; want: %q", got, want)
 	}
 }
+
+// A name the server assigns may have '@', such as a user of another
+// server's, which commands take as it is; a user cannot choose one.
+func TestServerAssignedName(t *testing.T) {
+	var buffer []byte
+
+	ch := NewRoom()
+	go ch.Serve()
+	defer ch.Close()
+
+	users := make([]ScreenedUser, 2)
+	for i, name := range []string{"alice", "bob@remote.example"} {
+		screen := &MockScreen{}
+		users[i] = ScreenedUser{user: message.NewUserScreen(message.SimpleID(name), screen), screen: screen}
+		if _, err := ch.Join(users[i].user); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, u := range users {
+		for i := 0; i < 2; i++ {
+			u.user.HandleMsg(u.user.ConsumeOne())
+			u.screen.Read(&buffer)
+		}
+	}
+	alice := users[0]
+
+	if err := sendCommand("/focus bob@remote.example", alice, ch, &buffer); err != nil {
+		t.Fatal(err)
+	}
+	expectOutput(t, buffer, "-> Focusing: bob@remote.example"+message.Newline)
+	if err := sendCommand("/ignore bob@remote.example", alice, ch, &buffer); err != nil {
+		t.Fatal(err)
+	}
+	expectOutput(t, buffer, "-> Ignoring: bob@remote.example"+message.Newline)
+}
