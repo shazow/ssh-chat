@@ -90,6 +90,11 @@ type Config struct {
 	// Room is the room_id of ssh-chat's room: DefaultRoom when empty, and
 	// else a valid ID (apron.ValidID).
 	Room string
+	// Links, if set, shares the room with the Apron servers it names, as
+	// trusted federation's owner (server.Config.Links): a server that signs
+	// in with a token it accepts mirrors the room, and its users chat in
+	// it as remote users.
+	Links func(ctx context.Context, token string) (mirror string, ok bool)
 	// watchInterval, a test's, replaces the default watchInterval.
 	watchInterval time.Duration
 }
@@ -105,17 +110,15 @@ type Gateway struct {
 	ids     server.MessageIDs[msgKey]
 	// room is the room_id of ssh-chat's room, the server's only room
 	// (server.Config.OnlyRoom), which refuses a request that names another.
-	//
-	// TODO: investigate the trusted federation APIs (the apron recipe
-	// recipes/trusted_federation.md, ext:remote) as they land in apron:
-	// ssh-chat's room as one an Apron server mirrors, or a per-room bridge,
-	// could replace more of the gateway.
 	room string
 	// roomCreated is the log_id of the room's creation, where its history
 	// starts, and roomLogID that of its latest record, with topic, the
 	// room's description in it: a new one when the topic changes.
 	roomCreated apron.LogID
 	topic       string
+	// links are the addresses of the linked servers whose links are in
+	// the room, sorted, which its record carries (ext:remote).
+	links []string
 	// roomLogID is the log_id of the room's record, issued when the gateway
 	// started, before any message's.
 	roomLogID apron.LogID
@@ -136,6 +139,9 @@ type Gateway struct {
 	// users by user_id.
 	userIDs map[*message.User]string
 	users   map[string]*message.User
+	// exts are the ext of the users of linked servers (Config.Links), with
+	// ext.remote, which their user objects carry.
+	exts map[*message.User]apron.Ext
 	// members are the users of the Apron connections that have joined the
 	// room, with their connections.
 	members map[*message.User]*server.Conn
@@ -153,6 +159,7 @@ func New(config Config) *Gateway {
 		version: config.Version,
 		userIDs: make(map[*message.User]string),
 		users:   make(map[string]*message.User),
+		exts:    make(map[*message.User]apron.Ext),
 		members: make(map[*message.User]*server.Conn),
 		limiter: func() rateio.Limiter { return rateio.NewSimpleLimiter(3, 3*time.Second) },
 	}
@@ -187,6 +194,7 @@ func New(config Config) *Gateway {
 		// A browser that opens the address goes to Apron's link page,
 		// which offers apps to open the chat in.
 		Browser: server.BrowserLink(apron.LinkPage),
+		Links:   config.Links,
 	})
 	g.server.Handle(commands.ListMethod, router.ListHandler())
 	g.stop = make(chan struct{})
@@ -243,6 +251,9 @@ func (g *Gateway) Shutdown(ctx context.Context) error {
 type session struct {
 	user  *message.User
 	limit rateio.Limiter
+	// at is "@" and the host of a linked server's user (Config.Links),
+	// which ends the user's name.
+	at string
 }
 
 // Errors the gateway answers with in more than one place.
@@ -317,7 +328,13 @@ func (g *Gateway) connected(ctx context.Context, c *server.Conn) error {
 	if name == "" {
 		name = u.UserID
 	}
-	user, err := g.admit(ctx, c, &connection{conn: c, name: name, client: "apron local"})
+	conn := &connection{conn: c, name: name, client: "apron local"}
+	if _, ok := u.Ext.Remote(); ok {
+		// A linked server's user, or its link (Config.Links), keeps the
+		// user_id and ext.remote it asked for.
+		conn.remote = u
+	}
+	user, err := g.admit(ctx, c, conn)
 	if err != nil {
 		return err // OnDisconnect undoes what admit did.
 	}
@@ -347,8 +364,26 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	g.guests++
 	guest := fmt.Sprintf("Guest%d", g.guests)
 	g.mu.Unlock()
-	if id.ID() == "" {
+	at := conn.at()
+	guest += at
+	switch {
+	case at != "":
+		// Only the server gives a name with '@' (sanitize.Name), so
+		// nobody else can take a linked server's user's.
+		// A link is named by its server alone.
+		var name string
+		if local, _ := conn.remote.Ext.Remote(); local.UserID != "" {
+			name = cmp.Or(sanitize.Name(conn.remote.Name), sanitize.Name(local.UserID), "user")
+		}
+		id.SetName(name + at)
+	case id.ID() == "":
 		id.SetName(guest)
+	}
+	if conn.remote.UserID != "" {
+		g.mu.Lock()
+		g.userIDs[user], g.users[conn.remote.UserID] = conn.remote.UserID, user
+		g.exts[user] = conn.remote.Ext
+		g.mu.Unlock()
 	}
 
 	// Delivery starts before the join, which sends the room's history; what
@@ -382,7 +417,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 		return nil, apron.Denied("Could not join the chat: " + err.Error())
 	}
 	joined <- true
-	c.SetData(&session{user: user, limit: g.limiter()})
+	c.SetData(&session{user: user, limit: g.limiter(), at: at})
 	g.mu.Lock()
 	g.members[user] = c
 	g.mu.Unlock()
@@ -487,6 +522,25 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 	return reply.Send(result)
 }
 
+// rename renames a member, as /nick does, but for a linked server's user,
+// whose name keeps its "@" and host, which /nick drops.
+func (g *Gateway) rename(ctx context.Context, s *session, name string) error {
+	if s.at == "" {
+		return g.run(ctx, s, "/nick "+name)
+	}
+	member, ok := g.host.MemberByID(s.user.ID())
+	if !ok {
+		return errDisconnected
+	}
+	old := member.ID()
+	member.SetID(name + s.at)
+	if err := g.host.Rename(old, member); err != nil {
+		member.SetID(old)
+		return apron.InvalidParams(err.Error())
+	}
+	return g.settle(ctx, s.user)
+}
+
 // run runs a command line as the member typed it, and waits for what it
 // sends the member.
 func (g *Gateway) run(ctx context.Context, s *session, line string) error {
@@ -510,14 +564,14 @@ func (g *Gateway) start(s *session, line string) error {
 func (g *Gateway) Me(ctx context.Context, c *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
 	s, _ := c.Data().(*session)
 	before := c.Identity()
-	if p.Name.Set && sanitize.Name(p.Name.Value) != s.user.Name() {
+	if p.Name.Set && sanitize.Name(p.Name.Value)+s.at != s.user.Name() {
 		// ssh-chat's names are one short word; the server may normalize
 		// what a client asks for (§1.1).
 		name := sanitize.Name(p.Name.Value)
 		if name == "" {
 			return apron.InvalidParams("A name needs letters, digits, '.', '_', or '-'")
 		}
-		if err := g.run(ctx, s, "/nick "+name); err != nil {
+		if err := g.rename(ctx, s, name); err != nil {
 			return err
 		}
 	}
@@ -710,7 +764,7 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *apron.LogID,
 	case *message.PrivateMsg:
 		from, to := g.userIDLocked(m.From()), g.userIDLocked(m.To())
 		c.Notify(apron.Message{
-			RoomID: g.room, From: apron.User{UserID: from, Name: m.From().Name()}, Body: apron.Body{Text: m.Body()},
+			RoomID: g.room, From: apron.User{UserID: from, Name: apronName(m.From().Name(), g.exts[m.From()])}, Body: apron.Body{Text: m.Body()},
 			Ext: apron.Ext{}.With("ssh-chat", map[string]any{"private": true, "to": to}),
 		})
 	case message.PublicMsg, *message.EmoteMsg, *message.AnnounceMsg:
@@ -772,6 +826,17 @@ type connection struct {
 	conn   *server.Conn
 	name   string
 	client string
+	// remote is who a linked server's connection asked to be.
+	remote apron.User
+}
+
+// at is "@" and the host of a linked server's user, or of its link, which
+// ends its name, or "".
+func (c *connection) at() string {
+	if r, ok := c.remote.Ext.Remote(); ok {
+		return "@" + apron.IDHost(r.Server)
+	}
+	return ""
 }
 
 func (c *connection) PublicKey() ssh.PublicKey { return nil }
