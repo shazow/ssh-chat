@@ -90,6 +90,11 @@ type Config struct {
 	// Room is the room_id of ssh-chat's room: DefaultRoom when empty, and
 	// else a valid ID (apron.ValidID).
 	Room string
+	// Links, if set, shares the room with the Apron servers it names, as
+	// trusted federation's owner (server.Config.Links): a server that signs
+	// in with a token it accepts mirrors the room, and its users chat in
+	// it as remote users.
+	Links func(ctx context.Context, token string) (mirror string, ok bool)
 	// watchInterval, a test's, replaces the default watchInterval.
 	watchInterval time.Duration
 }
@@ -105,11 +110,6 @@ type Gateway struct {
 	ids     server.MessageIDs[msgKey]
 	// room is the room_id of ssh-chat's room, the server's only room
 	// (server.Config.OnlyRoom), which refuses a request that names another.
-	//
-	// TODO: investigate the trusted federation APIs (the apron recipe
-	// recipes/trusted_federation.md, ext:remote) as they land in apron:
-	// ssh-chat's room as one an Apron server mirrors, or a per-room bridge,
-	// could replace more of the gateway.
 	room string
 	// roomCreated is the log_id of the room's creation, where its history
 	// starts, and roomLogID that of its latest record, with topic, the
@@ -136,6 +136,9 @@ type Gateway struct {
 	// users by user_id.
 	userIDs map[*message.User]string
 	users   map[string]*message.User
+	// exts are the ext of the users of linked servers (Config.Links), with
+	// ext.remote, which their user objects carry.
+	exts map[*message.User]apron.Ext
 	// members are the users of the Apron connections that have joined the
 	// room, with their connections.
 	members map[*message.User]*server.Conn
@@ -153,6 +156,7 @@ func New(config Config) *Gateway {
 		version: config.Version,
 		userIDs: make(map[*message.User]string),
 		users:   make(map[string]*message.User),
+		exts:    make(map[*message.User]apron.Ext),
 		members: make(map[*message.User]*server.Conn),
 		limiter: func() rateio.Limiter { return rateio.NewSimpleLimiter(3, 3*time.Second) },
 	}
@@ -187,6 +191,7 @@ func New(config Config) *Gateway {
 		// A browser that opens the address goes to Apron's link page,
 		// which offers apps to open the chat in.
 		Browser: server.BrowserLink(apron.LinkPage),
+		Links:   config.Links,
 	})
 	g.server.Handle(commands.ListMethod, router.ListHandler())
 	g.stop = make(chan struct{})
@@ -317,7 +322,13 @@ func (g *Gateway) connected(ctx context.Context, c *server.Conn) error {
 	if name == "" {
 		name = u.UserID
 	}
-	user, err := g.admit(ctx, c, &connection{conn: c, name: name, client: "apron local"})
+	conn := &connection{conn: c, name: name, client: "apron local"}
+	if _, ok := u.Ext.Remote(); ok {
+		// A linked server's user, or its link (Config.Links), keeps the
+		// user_id and ext.remote it asked for.
+		conn.remote = u
+	}
+	user, err := g.admit(ctx, c, conn)
 	if err != nil {
 		return err // OnDisconnect undoes what admit did.
 	}
@@ -349,6 +360,12 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	g.mu.Unlock()
 	if id.ID() == "" {
 		id.SetName(guest)
+	}
+	if conn.remote.UserID != "" {
+		g.mu.Lock()
+		g.userIDs[user], g.users[conn.remote.UserID] = conn.remote.UserID, user
+		g.exts[user] = conn.remote.Ext
+		g.mu.Unlock()
 	}
 
 	// Delivery starts before the join, which sends the room's history; what
@@ -772,6 +789,8 @@ type connection struct {
 	conn   *server.Conn
 	name   string
 	client string
+	// remote is who a linked server's connection asked to be.
+	remote apron.User
 }
 
 func (c *connection) PublicKey() ssh.PublicKey { return nil }
