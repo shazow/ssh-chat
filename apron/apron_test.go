@@ -1207,9 +1207,11 @@ func TestLink(t *testing.T) {
 	actAs := map[string]any{"remote": map[string]string{"user_id": "bob"}}
 	call[apron.CurrentUser](t, link, "me", map[string]any{"name": "bob", "ext": actAs})
 	call[apron.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": "hello from the mirror"}, "ext": actAs})
-	ada.expect("bob: hello from the mirror")
+	// A remote user's name ends with @ and its server's host, which only
+	// the server gives.
+	ada.expect("bob@mirror.example: hello from the mirror")
 	m := expect(t, link, said("hello from the mirror"))
-	if r, _ := m.From.Ext.Remote(); m.From.UserID != "bob@mirror.example" || r.Server != testMirror || r.UserID != "bob" {
+	if r, _ := m.From.Ext.Remote(); m.From.UserID != "bob@mirror.example" || m.From.Name != "bob@mirror.example" || r.Server != testMirror || r.UserID != "bob" {
 		t.Errorf("bob's message is from %+v", m.From)
 	}
 
@@ -1227,7 +1229,14 @@ func TestLink(t *testing.T) {
 		t.Errorf("history without room_id lacks bob's message: %+v", page.Messages)
 	}
 
+	// A rename keeps it, and a private message does not reach a remote
+	// user, which its sender is told.
+	call[apron.CurrentUser](t, link, "me", map[string]any{"name": "robert", "ext": actAs})
+	ada.expect("bob@mirror.example is now known as robert@mirror.example")
+	ada.say("/msg robert@mirror.example psst")
+	ada.expect("robert@mirror.example is on another server")
+
 	// bob leaving the room ends bob's connection, which SSH users see.
 	call[apron.OK](t, link, "room_leave", map[string]any{"room_id": DefaultRoom, "ext": actAs})
-	ada.expect("bob left")
+	ada.expect("robert@mirror.example left")
 }
