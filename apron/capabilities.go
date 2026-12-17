@@ -1,9 +1,11 @@
 package apron
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
@@ -36,7 +38,7 @@ var published = []string{"name", "roles", "status"}
 // userLocked returns a member's current user object (§3.3.1), with every
 // field the gateway publishes: complete once made so (User.CompleteWith).
 func (g *Gateway) userLocked(user *message.User) apron.User {
-	u := apron.User{UserID: g.userIDLocked(user), Name: user.Name(), Status: apron.StatusOnline, Ext: g.exts[user]}
+	u := apron.User{UserID: g.userIDLocked(user), Name: apronName(user.Name(), g.exts[user]), Status: apron.StatusOnline, Ext: g.exts[user]}
 	if away, _, _ := user.GetAway(); away {
 		u.Status = statusAway
 	}
@@ -48,7 +50,32 @@ func (g *Gateway) userLocked(user *message.User) apron.User {
 
 // recordedLocked returns the user object a record keeps of a member.
 func (g *Gateway) recordedLocked(user *message.User) apron.User {
-	return apron.User{UserID: g.userIDLocked(user), Name: user.Name(), Ext: g.exts[user]}
+	return apron.User{UserID: g.userIDLocked(user), Name: apronName(user.Name(), g.exts[user]), Ext: g.exts[user]}
+}
+
+// apronName returns the name a user object carries of a member whose
+// ssh-chat name is name: a linked server's user's without the "@host"
+// ssh-chat adds, as ext:remote keeps the name its server gives, and a
+// link's its host. sshName is its inverse.
+func apronName(name string, ext apron.Ext) string {
+	r, ok := ext.Remote()
+	if !ok {
+		return name
+	}
+	host := apron.IDHost(r.Server)
+	return cmp.Or(strings.TrimSuffix(name, "@"+host), host)
+}
+
+// sshName returns the ssh-chat name of the member whose user object is u.
+func sshName(u apron.User) string {
+	r, ok := u.Ext.Remote()
+	switch {
+	case !ok:
+		return u.Name
+	case r.UserID == "":
+		return "@" + apron.IDHost(r.Server)
+	}
+	return u.Name + "@" + apron.IDHost(r.Server)
 }
 
 // membersLocked returns the room's members as clients were last told of
@@ -66,7 +93,11 @@ func (g *Gateway) membersLocked() []apron.CurrentUser {
 // Rooms (§4.2): the one room, whose members are everyone connected.
 
 func (g *Gateway) roomLocked() apron.Room {
-	return apron.Room{RoomID: g.room, LogID: g.roomLogID, Description: g.topic}
+	room := apron.Room{RoomID: g.room, LogID: g.roomLogID, Description: g.topic}
+	if len(g.links) > 0 {
+		room.Ext = apron.Ext{}.With(apron.RemoteExt, apron.Remote{Links: g.links})
+	}
+	return room
 }
 
 // roomViewLocked returns the room's record with its delivery fields
@@ -76,17 +107,23 @@ func (g *Gateway) roomViewLocked() apron.RoomView {
 	return apron.RoomView{Room: g.roomLocked(), LatestLogID: log.Latest, HistoryLogID: apron.At(log.Lower)}
 }
 
-// syncTopicLocked gives the room a new record when its topic changed, and
-// sends it to every connection as room_update updated (§4.2.3): a record
-// is the room's state at its log_id, which a change of its description
-// moves on. The host changes the topic without telling the gateway, which
+// syncTopicLocked gives the room a new record when its topic, or the
+// links that share it, changed, and sends it to every connection as
+// room_update updated (§4.2.3): a record is the room's state at its
+// log_id, which a change of its description or ext moves on. The host changes the topic without telling the gateway, which
 // so sees the change at its next sync.
 func (g *Gateway) syncTopicLocked() {
-	topic := g.host.Topic()
-	if topic == g.topic {
+	topic, links := g.host.Topic(), []string{}
+	for _, u := range g.log.known {
+		if r, ok := u.Ext.Remote(); ok && r.UserID == "" {
+			links = append(links, r.Server)
+		}
+	}
+	slices.Sort(links)
+	if topic == g.topic && slices.Equal(links, g.links) {
 		return
 	}
-	g.topic, g.roomLogID = topic, g.clock.Next()
+	g.topic, g.links, g.roomLogID = topic, links, g.clock.Next()
 	if frame, err := apron.Encode(apron.RoomUpdate{Updated: []apron.RoomView{g.roomViewLocked()}}); err == nil {
 		g.server.Broadcast(frame, nil)
 	}
