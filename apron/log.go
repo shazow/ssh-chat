@@ -199,6 +199,7 @@ func (g *Gateway) syncLocked() {
 			g.server.ForgetUser(id)
 			delete(g.userIDs, user)
 			delete(g.users, id)
+			delete(g.exts, user)
 		}
 	}
 	g.syncTopicLocked()
@@ -217,12 +218,12 @@ func (g *Gateway) classifyLocked(id apron.LogID, text string, members []*chat.Me
 		}
 	} else if match := leftRE.FindStringSubmatch(text); match != nil {
 		for _, u := range g.log.known {
-			if u.Name == match[1] {
+			if sshName(u) == match[1] {
 				user = u
 			}
 		}
 		for i, u := range slices.Backward(g.log.departed) {
-			if user.UserID == "" && u.Name == match[1] {
+			if user.UserID == "" && sshName(u) == match[1] {
 				user = u
 				g.log.departed = slices.Delete(g.log.departed, i, i+1)
 			}
@@ -232,13 +233,16 @@ func (g *Gateway) classifyLocked(id apron.LogID, text string, members []*chat.Me
 		return // An announcement of something else, or of someone unknown.
 	}
 	g.log.memberships[id] = &apron.Membership{LogID: id, RoomID: g.room, Members: []apron.Member{{
-		User: apron.User{UserID: user.UserID, Name: user.Name}, Joined: joined,
+		User: apron.User{UserID: user.UserID, Name: user.Name, Ext: user.Ext}, Joined: joined,
 	}}}
 }
 
 // recordLocked returns the record of a message in the log.
 func (g *Gateway) recordLocked(m message.Message, id apron.LogID) (apron.Record, bool) {
 	snapshot := func(from apron.User, body apron.Body, ext apron.Ext) (apron.Record, bool) {
+		if r, ok := from.Ext.Remote(); ok && r.UserID != "" {
+			ext = ext.With(apron.RemoteExt, apron.Remote{Server: r.Server, UserID: r.UserID})
+		}
 		return apron.Record{LogID: id, Message: &apron.Message{
 			MessageID: id, LogID: id, RoomID: g.room, From: from, Body: body,
 			ReplyTo: g.log.replyTo[keyOf(m)], Ext: ext,

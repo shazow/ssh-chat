@@ -350,6 +350,11 @@ func (h *Host) GetUser(name string) (*message.User, bool) {
 // override any existing commands.
 func (h *Host) InitCommands(c *chat.Commands) {
 	sendPM := func(room *chat.Room, msg string, from *message.User, target *message.User) error {
+		if strings.Contains(target.Name(), "@") {
+			// Only a linked server's users have '@' in their names, and
+			// it is sent only the room.
+			return fmt.Errorf("%s is on another server, which private messages don't reach", target.Name())
+		}
 		m := message.NewPrivateMsg(msg, from, target)
 		room.Send(&m)
 

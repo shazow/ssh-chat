@@ -1199,20 +1199,28 @@ func TestLink(t *testing.T) {
 	if r, _ := result.You.Ext.Remote(); err != nil || r.Server != testMirror {
 		t.Fatalf("link sign-in: %+v, %v", result.You, err)
 	}
+	// The link is named by its server alone, and the room's record lists
+	// it.
+	ada.expect("@mirror.example joined")
 	listed := call[apron.RoomListResult](t, link, "room_list", map[string]any{"room_id": DefaultRoom, "members": true})
-	if len(listed.Joined) != 1 {
+	if len(listed.Joined) != 1 || !slices.Equal(listed.Joined[0].Ext.RemoteLinks(), []string{testMirror}) {
 		t.Fatalf("the link's room_list: %+v", listed)
 	}
 
 	actAs := map[string]any{"remote": map[string]string{"user_id": "bob"}}
 	call[apron.CurrentUser](t, link, "me", map[string]any{"name": "bob", "ext": actAs})
 	call[apron.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": "hello from the mirror"}, "ext": actAs})
-	// A remote user's name ends with @ and its server's host, which only
-	// the server gives.
+	// To SSH users, a remote user's name ends with @ and its server's
+	// host, which only the server gives; its user object keeps the name
+	// its server gave, and ext.remote says where it is from, as on its
+	// messages.
 	ada.expect("bob@mirror.example: hello from the mirror")
 	m := expect(t, link, said("hello from the mirror"))
-	if r, _ := m.From.Ext.Remote(); m.From.UserID != "bob@mirror.example" || m.From.Name != "bob@mirror.example" || r.Server != testMirror || r.UserID != "bob" {
+	if r, _ := m.From.Ext.Remote(); m.From.UserID != "bob@mirror.example" || m.From.Name != "bob" || r.Server != testMirror || r.UserID != "bob" {
 		t.Errorf("bob's message is from %+v", m.From)
+	}
+	if r, _ := m.Ext.Remote(); !r.Equal(apron.Remote{Server: testMirror, UserID: "bob"}) {
+		t.Errorf("bob's message has remote %+v", r)
 	}
 
 	ada.say("hi bob")
@@ -1227,6 +1235,15 @@ func TestLink(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("history without room_id lacks bob's message: %+v", page.Messages)
+	}
+	// Records keep ext.remote on the link's and remote users' objects.
+	for _, membership := range page.Memberships {
+		for _, member := range membership.Members {
+			id := member.User.UserID
+			if _, ok := member.User.Ext.Remote(); ok != (id == "mirror.example" || strings.Contains(id, "@")) {
+				t.Errorf("membership of %+v", member.User)
+			}
+		}
 	}
 
 	// A rename keeps it, and a private message does not reach a remote

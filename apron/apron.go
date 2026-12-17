@@ -116,6 +116,9 @@ type Gateway struct {
 	// room's description in it: a new one when the topic changes.
 	roomCreated apron.LogID
 	topic       string
+	// links are the addresses of the linked servers whose links are in
+	// the room, sorted, which its record carries (ext:remote).
+	links []string
 	// roomLogID is the log_id of the room's record, issued when the gateway
 	// started, before any message's.
 	roomLogID apron.LogID
@@ -367,8 +370,12 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	case at != "":
 		// Only the server gives a name with '@' (sanitize.Name), so
 		// nobody else can take a linked server's user's.
-		local, _ := conn.remote.Ext.Remote()
-		id.SetName(cmp.Or(sanitize.Name(conn.remote.Name), sanitize.Name(local.UserID), "link") + at)
+		// A link is named by its server alone.
+		var name string
+		if local, _ := conn.remote.Ext.Remote(); local.UserID != "" {
+			name = cmp.Or(sanitize.Name(conn.remote.Name), sanitize.Name(local.UserID), "user")
+		}
+		id.SetName(name + at)
 	case id.ID() == "":
 		id.SetName(guest)
 	}
@@ -749,14 +756,6 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *apron.LogID,
 	if g.beforeDeliver != nil {
 		g.beforeDeliver(c, m)
 	}
-	if pm, ok := m.(*message.PrivateMsg); ok && pm.To() == user {
-		if s, _ := c.Data().(*session); s != nil && s.at != "" {
-			// A linked server is sent only the room: tell the sender that
-			// the message did not reach its user.
-			pm.From().Send(message.NewSystemMsg(user.Name()+" is on another server, which private messages don't reach.", pm.From()))
-			return
-		}
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch m := m.(type) {
@@ -765,7 +764,7 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *apron.LogID,
 	case *message.PrivateMsg:
 		from, to := g.userIDLocked(m.From()), g.userIDLocked(m.To())
 		c.Notify(apron.Message{
-			RoomID: g.room, From: apron.User{UserID: from, Name: m.From().Name()}, Body: apron.Body{Text: m.Body()},
+			RoomID: g.room, From: apron.User{UserID: from, Name: apronName(m.From().Name(), g.exts[m.From()])}, Body: apron.Body{Text: m.Body()},
 			Ext: apron.Ext{}.With("ssh-chat", map[string]any{"private": true, "to": to}),
 		})
 	case message.PublicMsg, *message.EmoteMsg, *message.AnnounceMsg:
