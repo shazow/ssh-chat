@@ -4,7 +4,6 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,8 +49,7 @@ func (b apronBind) room() string {
 
 // open opens b's listener, and prints where it serves. With a domain, it
 // serves TLS with certificates from Let's Encrypt, which it answers for on
-// the same port (TLS-ALPN-01) and caches in the user's cache directory,
-// and redirects http on port 80 to https.
+// the same port (TLS-ALPN-01) and caches in the user's cache directory.
 func (b apronBind) open() (net.Listener, error) {
 	l, err := net.Listen("tcp", b.listen)
 	if err != nil {
@@ -76,15 +74,13 @@ func (b apronBind) open() (net.Listener, error) {
 		HostPolicy: autocert.HostWhitelist(b.domain),
 		Cache:      autocert.DirCache(filepath.Join(cache, "ssh-chat", "autocert")),
 	}
-	// Best effort: a port 80 that does not open is only logged.
-	go func() { fmt.Fprintln(os.Stderr, http.ListenAndServe(":80", m.HTTPHandler(nil))) }()
-	printApron("wss://"+b.domain+"/", "https://"+b.domain+"/", "http://"+b.domain+"/")
+	printApron("wss://"+b.domain+"/", "https://"+b.domain+"/")
 	return tls.NewListener(l, m.TLSConfig()), nil
 }
 
-// printApron prints where it serves apron.chat clients, and the browsers
-// that open web, which go to link.apron.chat.
-func printApron(address string, web ...string) {
+// printApron prints where it serves apron.chat clients, and the page
+// browsers open, which redirects to link.apron.chat.
+func printApron(address, web string) {
 	fmt.Printf("Listening for apron.chat on %s\n", address)
-	fmt.Printf("Serving %s with a redirect to %s\n", strings.Join(web, " and "), protocol.Link{Server: address}.URL(protocol.LinkPage))
+	fmt.Printf("Serving %s with a redirect to %s\n", web, protocol.Link{Server: address}.URL(protocol.LinkPage))
 }
