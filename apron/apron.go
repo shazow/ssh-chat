@@ -248,6 +248,9 @@ func (g *Gateway) Shutdown(ctx context.Context) error {
 type session struct {
 	user  *message.User
 	limit rateio.Limiter
+	// at is "@" and the host of a linked server's user (Config.Links),
+	// which ends the user's name.
+	at string
 }
 
 // Errors the gateway answers with in more than one place.
@@ -358,7 +361,15 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	g.guests++
 	guest := fmt.Sprintf("Guest%d", g.guests)
 	g.mu.Unlock()
-	if id.ID() == "" {
+	at := conn.at()
+	guest += at
+	switch {
+	case at != "":
+		// Only the server gives a name with '@' (sanitize.Name), so
+		// nobody else can take a linked server's user's.
+		local, _ := conn.remote.Ext.Remote()
+		id.SetName(cmp.Or(sanitize.Name(conn.remote.Name), sanitize.Name(local.UserID), "link") + at)
+	case id.ID() == "":
 		id.SetName(guest)
 	}
 	if conn.remote.UserID != "" {
@@ -399,7 +410,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 		return nil, apron.Denied("Could not join the chat: " + err.Error())
 	}
 	joined <- true
-	c.SetData(&session{user: user, limit: g.limiter()})
+	c.SetData(&session{user: user, limit: g.limiter(), at: at})
 	g.mu.Lock()
 	g.members[user] = c
 	g.mu.Unlock()
@@ -504,6 +515,25 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 	return reply.Send(result)
 }
 
+// rename renames a member, as /nick does, but for a linked server's user,
+// whose name keeps its "@" and host, which /nick drops.
+func (g *Gateway) rename(ctx context.Context, s *session, name string) error {
+	if s.at == "" {
+		return g.run(ctx, s, "/nick "+name)
+	}
+	member, ok := g.host.MemberByID(s.user.ID())
+	if !ok {
+		return errDisconnected
+	}
+	old := member.ID()
+	member.SetID(name + s.at)
+	if err := g.host.Rename(old, member); err != nil {
+		member.SetID(old)
+		return apron.InvalidParams(err.Error())
+	}
+	return g.settle(ctx, s.user)
+}
+
 // run runs a command line as the member typed it, and waits for what it
 // sends the member.
 func (g *Gateway) run(ctx context.Context, s *session, line string) error {
@@ -527,14 +557,14 @@ func (g *Gateway) start(s *session, line string) error {
 func (g *Gateway) Me(ctx context.Context, c *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
 	s, _ := c.Data().(*session)
 	before := c.Identity()
-	if p.Name.Set && sanitize.Name(p.Name.Value) != s.user.Name() {
+	if p.Name.Set && sanitize.Name(p.Name.Value)+s.at != s.user.Name() {
 		// ssh-chat's names are one short word; the server may normalize
 		// what a client asks for (§1.1).
 		name := sanitize.Name(p.Name.Value)
 		if name == "" {
 			return apron.InvalidParams("A name needs letters, digits, '.', '_', or '-'")
 		}
-		if err := g.run(ctx, s, "/nick "+name); err != nil {
+		if err := g.rename(ctx, s, name); err != nil {
 			return err
 		}
 	}
@@ -719,6 +749,14 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *apron.LogID,
 	if g.beforeDeliver != nil {
 		g.beforeDeliver(c, m)
 	}
+	if pm, ok := m.(*message.PrivateMsg); ok && pm.To() == user {
+		if s, _ := c.Data().(*session); s != nil && s.at != "" {
+			// A linked server is sent only the room: tell the sender that
+			// the message did not reach its user.
+			pm.From().Send(message.NewSystemMsg(user.Name()+" is on another server, which private messages don't reach.", pm.From()))
+			return
+		}
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch m := m.(type) {
@@ -791,6 +829,15 @@ type connection struct {
 	client string
 	// remote is who a linked server's connection asked to be.
 	remote apron.User
+}
+
+// at is "@" and the host of a linked server's user, or of its link, which
+// ends its name, or "".
+func (c *connection) at() string {
+	if r, ok := c.remote.Ext.Remote(); ok {
+		return "@" + apron.IDHost(r.Server)
+	}
+	return ""
 }
 
 func (c *connection) PublicKey() ssh.PublicKey { return nil }
