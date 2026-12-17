@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestParseApronBind(t *testing.T) {
 	for _, c := range []struct {
@@ -35,5 +38,27 @@ func TestParseApronBind(t *testing.T) {
 		if got, err := parseApronBind(bind); err == nil {
 			t.Errorf("parseApronBind(%q) = %+v, want an error", bind, got)
 		}
+	}
+}
+
+// --apron-link's tokens derive from the host key and the normalized
+// address, so that an invite works across restarts, and only with that key.
+func TestApronLinks(t *testing.T) {
+	links, err := newApronLinks([]byte("key"), []string{"WSS://Mirror.example/ws"})
+	if err != nil || len(links) != 1 {
+		t.Fatalf("newApronLinks: %v, %v", links, err)
+	}
+	again, _ := newApronLinks([]byte("key"), []string{"wss://mirror.example/ws"})
+	other, _ := newApronLinks([]byte("other key"), []string{"wss://mirror.example/ws"})
+	for token := range links {
+		if mirror, ok := again.mirror(context.Background(), token); !ok || mirror != "wss://mirror.example/ws" {
+			t.Errorf("the same key and address: %q, %v", mirror, ok)
+		}
+		if _, ok := other.mirror(context.Background(), token); ok {
+			t.Error("another key's token signs in")
+		}
+	}
+	if _, err := newApronLinks([]byte("key"), []string{"mirror.example"}); err == nil {
+		t.Error("an address without a scheme was taken")
 	}
 }

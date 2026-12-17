@@ -1,7 +1,11 @@
 package main
 
 import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"fmt"
 	"net"
 	"os"
@@ -50,10 +54,10 @@ func (b apronBind) room() string {
 // open opens b's listener, and prints where it serves. With a domain, it
 // serves TLS with certificates from Let's Encrypt, which it answers for on
 // the same port (TLS-ALPN-01) and caches in the user's cache directory.
-func (b apronBind) open() (net.Listener, error) {
+func (b apronBind) open() (net.Listener, string, error) {
 	l, err := net.Listen("tcp", b.listen)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if b.domain == "" {
 		host, port, _ := net.SplitHostPort(l.Addr().String())
@@ -62,12 +66,12 @@ func (b apronBind) open() (net.Listener, error) {
 		}
 		host = net.JoinHostPort(host, port)
 		printApron("ws://"+host+"/", "http://"+host+"/")
-		return l, nil
+		return l, "ws://" + host + "/", nil
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		l.Close()
-		return nil, fmt.Errorf("no directory to cache certificates in: %w", err)
+		return nil, "", fmt.Errorf("no directory to cache certificates in: %w", err)
 	}
 	m := &autocert.Manager{
 		Prompt:     autocert.AcceptTOS,
@@ -75,7 +79,40 @@ func (b apronBind) open() (net.Listener, error) {
 		Cache:      autocert.DirCache(filepath.Join(cache, "ssh-chat", "autocert")),
 	}
 	printApron("wss://"+b.domain+"/", "https://"+b.domain+"/")
-	return tls.NewListener(l, m.TLSConfig()), nil
+	return tls.NewListener(l, m.TLSConfig()), "wss://" + b.domain + "/", nil
+}
+
+// apronLinks are the servers --apron-link shares the room with, by the
+// token each signs in with: derived from the host key, so that an invite
+// works across restarts.
+type apronLinks map[string]string
+
+func newApronLinks(secret []byte, mirrors []string) (apronLinks, error) {
+	links := apronLinks{}
+	for _, mirror := range mirrors {
+		mirror, err := protocol.NormalizeAddress(mirror)
+		if err != nil {
+			return nil, err
+		}
+		mac := hmac.New(sha256.New, secret)
+		mac.Write([]byte("apron-link " + mirror))
+		links[base64.RawURLEncoding.EncodeToString(mac.Sum(nil))] = mirror
+	}
+	return links, nil
+}
+
+// mirror is apron.Config.Links: the server a token is the link of.
+func (l apronLinks) mirror(_ context.Context, token string) (string, bool) {
+	mirror, ok := l[token]
+	return mirror, ok
+}
+
+// print prints the invite of each server, which its admin connects with.
+func (l apronLinks) print(address, room string) {
+	for token, mirror := range l {
+		invite := protocol.Link{Server: address, Room: room, Token: token}.URL(protocol.LinkPage)
+		fmt.Printf("Share with %s: /remote connect `%s`\n", mirror, invite)
+	}
 }
 
 // printApron prints where it serves apron.chat clients, and the page

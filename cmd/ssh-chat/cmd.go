@@ -41,7 +41,8 @@ type Options struct {
 	Whitelist  string   `long:"whitelist" dexcription:"Old name for allowlist option"`
 	Passphrase string   `long:"unsafe-passphrase" description:"Require an interactive passphrase to connect. Allowlist feature is more secure."`
 
-	ApronBind string `long:"apron-bind" description:"Host and port, or domain with AutoTLS, to serve apron.chat clients on, such as :8080 or ssh.chat. Any origin may connect."`
+	ApronBind string   `long:"apron-bind" description:"Host and port, or domain with AutoTLS, to serve apron.chat clients on, such as :8080 or ssh.chat. Any origin may connect."`
+	ApronLink []string `long:"apron-link" description:"Address of an apron.chat server to share the room with, such as wss://apron.example; prints the invite to /remote connect there. Repeatable."`
 
 	RequirePubkey bool `long:"require-pubkey" description:"Refuse connections that do not present a public key, so every user has a key fingerprint. Any key is accepted. Has no effect with --unsafe-passphrase."`
 }
@@ -113,6 +114,7 @@ func main() {
 	config.ServerVersion = "SSH-2.0-Go ssh-chat"
 	// FIXME: Should we be using config.NoClientAuth = true by default?
 
+	var linkSecret []byte // what --apron-link's tokens derive from
 	for _, privateKeyPath := range options.Identity {
 		if strings.HasPrefix(privateKeyPath, "~/") {
 			user, err := user.Current()
@@ -124,6 +126,9 @@ func main() {
 		signer, err := ReadPrivateKey(privateKeyPath)
 		if err != nil {
 			fail(3, "Failed to read identity private key: %v\n", err)
+		}
+		if linkSecret == nil {
+			linkSecret, _ = os.ReadFile(privateKeyPath)
 		}
 
 		config.AddHostKey(signer)
@@ -199,11 +204,16 @@ func main() {
 		if err != nil {
 			fail(9, "Invalid --apron-bind %q: %v\n", options.ApronBind, err)
 		}
-		gateway := apron.New(apron.Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: Version, Room: bind.room()})
-		apronListener, err := bind.open()
+		links, err := newApronLinks(linkSecret, options.ApronLink)
+		if err != nil {
+			fail(9, "Invalid --apron-link: %v\n", err)
+		}
+		gateway := apron.New(apron.Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: Version, Room: bind.room(), Links: links.mirror})
+		apronListener, address, err := bind.open()
 		if err != nil {
 			fail(9, "Failed to listen for Apron on socket: %v\n", err)
 		}
+		links.print(address, bind.room())
 		go func() {
 			fmt.Fprintln(os.Stderr, (&http.Server{Handler: gateway.Handler()}).Serve(apronListener))
 		}()

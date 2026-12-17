@@ -36,7 +36,7 @@ var published = []string{"name", "roles", "status"}
 // userLocked returns a member's current user object (§3.3.1), with every
 // field the gateway publishes: complete once made so (User.CompleteWith).
 func (g *Gateway) userLocked(user *message.User) apron.User {
-	u := apron.User{UserID: g.userIDLocked(user), Name: user.Name(), Status: apron.StatusOnline}
+	u := apron.User{UserID: g.userIDLocked(user), Name: user.Name(), Status: apron.StatusOnline, Ext: g.exts[user]}
 	if away, _, _ := user.GetAway(); away {
 		u.Status = statusAway
 	}
@@ -48,7 +48,7 @@ func (g *Gateway) userLocked(user *message.User) apron.User {
 
 // recordedLocked returns the user object a record keeps of a member.
 func (g *Gateway) recordedLocked(user *message.User) apron.User {
-	return apron.User{UserID: g.userIDLocked(user), Name: user.Name()}
+	return apron.User{UserID: g.userIDLocked(user), Name: user.Name(), Ext: g.exts[user]}
 }
 
 // membersLocked returns the room's members as clients were last told of
