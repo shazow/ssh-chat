@@ -35,6 +35,16 @@ func TestSetExpiring(t *testing.T) {
 		t.Error("not len 1 after expired item")
 	}
 
+	if err := s.Add(Expire(StringItem("gone"), -time.Nanosecond)); err != nil {
+		t.Fatalf("failed to add expired item: %s", err)
+	}
+	if item, err := s.Get("gone"); err != ErrMissing {
+		t.Errorf("Get on expired item returned %v, %v; expected ErrMissing", item, err)
+	}
+	if s.Len() != 1 {
+		t.Error("not len 1 after getting expired item")
+	}
+
 	item = &ExpiringItem{nil, time.Now().Add(time.Minute * 5)}
 	if item.Expired() {
 		t.Errorf("ExpiringItem in 5 minutes is expiring now")

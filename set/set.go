@@ -88,6 +88,7 @@ func (s *Set) Get(key string) (Item, error) {
 	}
 	if item.Value() == nil {
 		s.cleanup(key)
+		return nil, ErrMissing
 	}
 
 	return item, nil
