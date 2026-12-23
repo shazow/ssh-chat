@@ -57,7 +57,10 @@ func newChat(t *testing.T) *testChat {
 	go host.Serve()
 	// The watch runs often, so that a test sees a change it alone notices,
 	// such as of a member's op, soon.
-	gateway := New(Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: "test", watchInterval: 10 * time.Millisecond})
+	gateway := New(Config{
+		Host: host, Auth: auth, History: host.HistoryBuffer(), Version: "test", watchInterval: 10 * time.Millisecond,
+		Links: func(_ context.Context, token string) (string, bool) { return testMirror, token == "secret" },
+	})
 	gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(100, time.Second) }
 	web := httptest.NewServer(gateway.Handler())
 	t.Cleanup(func() {
@@ -1180,4 +1183,77 @@ func TestBrowserGoesToLinkPage(t *testing.T) {
 			}
 		}
 	}
+}
+
+// testMirror is the server that newChat's gateway shares the room with,
+// which signs in with the token "secret".
+const testMirror = "wss://mirror.example"
+
+// A linked server's link is sent the room's records, and its users chat
+// with SSH users as remote users, whose records carry ext.remote.
+func TestLink(t *testing.T) {
+	c := newChat(t)
+	ada := c.ssh("ada")
+	link := aprontest.Connect(t, c.gateway.Server())
+	result, err := link.Auth(within(t), apron.AuthParams{Scheme: "token", Token: "secret"})
+	if r, _ := result.You.Ext.Remote(); err != nil || r.Server != testMirror {
+		t.Fatalf("link sign-in: %+v, %v", result.You, err)
+	}
+	// The link is named by its server alone, and the room's record lists
+	// it.
+	ada.expect("@mirror.example joined")
+	listed := call[apron.RoomListResult](t, link, "room_list", map[string]any{"room_id": DefaultRoom, "members": true})
+	if len(listed.Joined) != 1 || !slices.Equal(listed.Joined[0].Ext.RemoteLinks(), []string{testMirror}) {
+		t.Fatalf("the link's room_list: %+v", listed)
+	}
+
+	actAs := map[string]any{"remote": map[string]string{"user_id": "bob"}}
+	call[apron.CurrentUser](t, link, "me", map[string]any{"name": "bob", "ext": actAs})
+	call[apron.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": "hello from the mirror"}, "ext": actAs})
+	// To SSH users, a remote user's name ends with @ and its server's
+	// host, which only the server gives; its user object keeps the name
+	// its server gave, and ext.remote says where it is from, as on its
+	// messages.
+	ada.expect("bob@mirror.example: hello from the mirror")
+	m := expect(t, link, said("hello from the mirror"))
+	if r, _ := m.From.Ext.Remote(); m.From.UserID != "bob@mirror.example" || m.From.Name != "bob" || r.Server != testMirror || r.UserID != "bob" {
+		t.Errorf("bob's message is from %+v", m.From)
+	}
+	if r, _ := m.Ext.Remote(); !r.Equal(apron.Remote{Server: testMirror, UserID: "bob"}) {
+		t.Errorf("bob's message has remote %+v", r)
+	}
+
+	ada.say("hi bob")
+	if m := expect(t, link, said("hi bob")); m.From.Name != "ada" || m.From.Ext != nil {
+		t.Errorf("ada's message is from %+v", m.From)
+	}
+	page := call[apron.HistoryResult](t, link, "history", map[string]any{"limit": 100})
+	found := false
+	for _, m := range page.Messages {
+		r, _ := m.From.Ext.Remote()
+		found = found || m.Body.Text == "hello from the mirror" && r.UserID == "bob"
+	}
+	if !found {
+		t.Errorf("history without room_id lacks bob's message: %+v", page.Messages)
+	}
+	// Records keep ext.remote on the link's and remote users' objects.
+	for _, membership := range page.Memberships {
+		for _, member := range membership.Members {
+			id := member.User.UserID
+			if _, ok := member.User.Ext.Remote(); ok != (id == "mirror.example" || strings.Contains(id, "@")) {
+				t.Errorf("membership of %+v", member.User)
+			}
+		}
+	}
+
+	// A rename keeps it, and a private message does not reach a remote
+	// user, which its sender is told.
+	call[apron.CurrentUser](t, link, "me", map[string]any{"name": "robert", "ext": actAs})
+	ada.expect("bob@mirror.example is now known as robert@mirror.example")
+	ada.say("/msg robert@mirror.example psst")
+	ada.expect("robert@mirror.example is on another server")
+
+	// bob leaving the room ends bob's connection, which SSH users see.
+	call[apron.OK](t, link, "room_leave", map[string]any{"room_id": DefaultRoom, "ext": actAs})
+	ada.expect("robert@mirror.example left")
 }
