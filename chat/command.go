@@ -374,12 +374,12 @@ func InitCommands(c *Commands) {
 				return nil
 			}
 
-			if id == msg.From().ID() {
-				return errors.New("cannot ignore self")
-			}
 			target, ok := room.MemberByID(id)
 			if !ok {
 				return fmt.Errorf("user not found: %s", id)
+			}
+			if target.User == msg.From() {
+				return errors.New("cannot ignore self")
 			}
 
 			err := msg.From().Ignored.Add(set.Itemize(id, target))

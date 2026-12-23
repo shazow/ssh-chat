@@ -89,6 +89,14 @@ func TestIgnore(t *testing.T) {
 	}
 	expectOutput(t, buffer, "-> Err: user not found: test"+message.Newline)
 
+	if err := sendCommand("/ignore USER0", ignorer, ch, &buffer); err != nil {
+		t.Fatal(err)
+	}
+	expectOutput(t, buffer, "-> Err: cannot ignore self"+message.Newline)
+	if ignoredList := ignorer.user.Ignored.ListPrefix(""); len(ignoredList) != 0 {
+		t.Fatalf("should have %d ignored users, has %d", 0, len(ignoredList))
+	}
+
 	// test ignoring existing user
 	if err := sendCommand("/ignore "+ignored.user.Name(), ignorer, ch, &buffer); err != nil {
 		t.Fatal(err)
