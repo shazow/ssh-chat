@@ -444,8 +444,8 @@ func InitCommands(c *Commands) {
 			}
 
 			var focused []string
-			// Names are kept as typed: one the server assigned, such as
-			// bob@example.com, has characters a user cannot choose.
+			// We keep referring to names as sent, because they may include
+			// reserved characters chosen by the server.
 			for _, id := range strings.Fields(ids) {
 				focused = append(focused, id)
 				if err := msg.From().Focused.Set(set.Itemize(id, set.ZeroValue)); err != nil {
