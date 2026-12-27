@@ -768,7 +768,11 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *apron.LogID,
 			Ext: apron.Ext{}.With("ssh-chat", map[string]any{"private": true, "to": to}),
 		})
 	case message.PublicMsg, *message.EmoteMsg, *message.AnnounceMsg:
-		g.syncLocked()
+		// Every member is handed the same message: the first to have it
+		// syncs, and the others find it synced.
+		if id, ok := g.ids.Lookup(keyOf(m)); !ok || !g.log.present[id] {
+			g.syncLocked()
+		}
 		// A muted member's own message is not in the history, and gets
 		// its message_id here.
 		id := g.ids.ID(keyOf(m), m.Timestamp())
