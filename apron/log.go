@@ -28,6 +28,8 @@ import (
 type logState struct {
 	// entries is the buffer as of the last sync, oldest first.
 	entries []message.Message
+	// present are the log_ids of entries.
+	present map[apron.LogID]bool
 	// memberships are the join and leave announcements in the buffer, by
 	// log_id.
 	memberships map[apron.LogID]*apron.Membership
@@ -169,7 +171,7 @@ func (g *Gateway) syncLocked() {
 			delete(g.log.replyTo, key)
 		}
 	}
-	g.log.entries = entries
+	g.log.entries, g.log.present = entries, present
 
 	known := make(map[*message.User]apron.User, len(members))
 	for _, member := range members {
