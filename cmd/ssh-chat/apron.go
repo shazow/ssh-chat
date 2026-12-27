@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	protocol "github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/shazow/ssh-chat/apron"
 	"golang.org/x/crypto/acme/autocert"
 )
@@ -82,36 +83,55 @@ func (b apronBind) open() (net.Listener, string, error) {
 	return tls.NewListener(l, m.TLSConfig()), "wss://" + b.domain + "/", nil
 }
 
-// apronLinks are the servers --apron-link shares the room with, by the
-// token each signs in with: derived from the host key, so that an invite
-// works across restarts.
-type apronLinks map[string]string
+// apronLinks is --apron-link: the invites of servers to connect to and
+// share the room with, and, for --apron-link without one, the token that
+// servers connecting here sign in with: derived from the host key, so that
+// the printed invite works across restarts.
+type apronLinks struct {
+	dial   []string
+	listen string
+}
 
-func newApronLinks(secret []byte, mirrors []string) (apronLinks, error) {
-	links := apronLinks{}
-	for _, mirror := range mirrors {
-		mirror, err := protocol.NormalizeAddress(mirror)
-		if err != nil {
-			return nil, err
+func newApronLinks(secret []byte, values []string) (apronLinks, error) {
+	var l apronLinks
+	for _, value := range values {
+		if value == "" {
+			mac := hmac.New(sha256.New, secret)
+			mac.Write([]byte("apron-link"))
+			l.listen = base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+			continue
 		}
-		mac := hmac.New(sha256.New, secret)
-		mac.Write([]byte("apron-link " + mirror))
-		links[base64.RawURLEncoding.EncodeToString(mac.Sum(nil))] = mirror
+		if link, err := protocol.ParseLink(value); err != nil || link.Server == "" || link.Token == "" || link.Room != "" {
+			return l, fmt.Errorf("%q is not a server's invite, with server and token", value)
+		}
+		l.dial = append(l.dial, value)
 	}
-	return links, nil
+	return l, nil
 }
 
-// mirror is apron.Config.Links: the server a token is the link of.
-func (l apronLinks) mirror(_ context.Context, token string) (string, bool) {
-	mirror, ok := l[token]
-	return mirror, ok
+// mirror is apron.Config.Links: a server that signs in with the printed
+// token mirrors the room, as the address it states.
+func (l apronLinks) mirror(_ context.Context, token, stated string) (string, bool) {
+	return stated, l.listen != "" && stated != "" && hmac.Equal([]byte(token), []byte(l.listen))
 }
 
-// print prints the invite of each server, which its admin connects with.
-func (l apronLinks) print(address, room string) {
-	for token, mirror := range l {
-		invite := protocol.Link{Server: address, Room: room, Token: token}.URL(protocol.LinkPage)
-		fmt.Printf("Share with %s: /remote connect `%s`\n", mirror, invite)
+// start prints the invite for servers to connect here with, and connects
+// to the server of each invite, printing when the connection changes.
+func (l apronLinks) start(s *server.Server, address, room string) {
+	if l.listen != "" {
+		fmt.Printf("Share the room with an apron.chat server: /remote connect `%s`\n", protocol.Link{Server: address, Room: room, Token: l.listen}.Apron())
+	}
+	for _, invite := range l.dial {
+		go func() {
+			err := s.DialLink(context.Background(), invite, func(state server.LinkState) {
+				if state.Connected {
+					fmt.Printf("Sharing the room with %s\n", state.Mirror)
+				} else if state.Err != nil {
+					fmt.Fprintf(os.Stderr, "Connection to %s failed, retrying in %s: %v\n", state.Mirror, state.Retry, state.Err)
+				}
+			})
+			fmt.Fprintf(os.Stderr, "Stopped sharing the room with the server of %s: %v\n", invite, err)
+		}()
 	}
 }
 

@@ -59,7 +59,7 @@ func newChat(t *testing.T) *testChat {
 	// such as of a member's op, soon.
 	gateway := New(Config{
 		Host: host, Auth: auth, History: host.HistoryBuffer(), Version: "test", watchInterval: 10 * time.Millisecond,
-		Links: func(_ context.Context, token string) (string, bool) { return testMirror, token == "secret" },
+		Links: func(_ context.Context, token, _ string) (string, bool) { return testMirror, token == "secret" },
 	})
 	gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(100, time.Second) }
 	web := httptest.NewServer(gateway.Handler())

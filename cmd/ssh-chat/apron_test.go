@@ -41,24 +41,32 @@ func TestParseApronBind(t *testing.T) {
 	}
 }
 
-// --apron-link's tokens derive from the host key and the normalized
-// address, so that an invite works across restarts, and only with that key.
+// --apron-link without an invite prints a token derived from the host key,
+// so that it works across restarts and only with that key, which a server
+// signs in with as the address it states; with an invite, it connects to
+// that invite's server.
 func TestApronLinks(t *testing.T) {
-	links, err := newApronLinks([]byte("key"), []string{"WSS://Mirror.example/ws"})
-	if err != nil || len(links) != 1 {
-		t.Fatalf("newApronLinks: %v, %v", links, err)
+	links, err := newApronLinks([]byte("key"), []string{"", "apron:?server=wss://mirror.example/ws&token=t"})
+	if err != nil || links.listen == "" || len(links.dial) != 1 {
+		t.Fatalf("newApronLinks: %+v, %v", links, err)
 	}
-	again, _ := newApronLinks([]byte("key"), []string{"wss://mirror.example/ws"})
-	other, _ := newApronLinks([]byte("other key"), []string{"wss://mirror.example/ws"})
-	for token := range links {
-		if mirror, ok := again.mirror(context.Background(), token); !ok || mirror != "wss://mirror.example/ws" {
-			t.Errorf("the same key and address: %q, %v", mirror, ok)
-		}
-		if _, ok := other.mirror(context.Background(), token); ok {
-			t.Error("another key's token signs in")
-		}
+	again, _ := newApronLinks([]byte("key"), []string{""})
+	other, _ := newApronLinks([]byte("other key"), []string{""})
+	if mirror, ok := again.mirror(context.Background(), links.listen, "wss://mirror.example/ws"); !ok || mirror != "wss://mirror.example/ws" {
+		t.Errorf("the same key: %q, %v", mirror, ok)
 	}
-	if _, err := newApronLinks([]byte("key"), []string{"mirror.example"}); err == nil {
-		t.Error("an address without a scheme was taken")
+	if _, ok := again.mirror(context.Background(), links.listen, ""); ok {
+		t.Error("a server that states no address signs in")
+	}
+	if _, ok := other.mirror(context.Background(), links.listen, "wss://mirror.example/ws"); ok {
+		t.Error("another key's token signs in")
+	}
+	if dial, _ := newApronLinks([]byte("key"), []string{"apron:?server=wss://mirror.example/ws&token=t"}); dial.listen != "" {
+		t.Error("an invite alone lets servers connect here")
+	}
+	for _, invite := range []string{"wss://mirror.example/ws", "apron:?server=wss://mirror.example/ws", "apron:?server=wss://a.example/&room=r&token=t"} {
+		if _, err := newApronLinks([]byte("key"), []string{invite}); err == nil {
+			t.Errorf("%q was taken as a server's invite", invite)
+		}
 	}
 }

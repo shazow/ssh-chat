@@ -90,11 +90,15 @@ type Config struct {
 	// Room is the room_id of ssh-chat's room: DefaultRoom when empty, and
 	// else a valid ID (apron.ValidID).
 	Room string
-	// Links, if set, shares the room with the Apron servers it names, as
-	// trusted federation's owner (server.Config.Links): a server that signs
-	// in with a token it accepts mirrors the room, and its users chat in
-	// it as remote users.
-	Links func(ctx context.Context, token string) (mirror string, ok bool)
+	// Address is the gateway's own address, such as wss://ssh.chat/, which
+	// it states to servers it shares the room with (server.Config.Address).
+	Address string
+	// Links, if set, shares the room with the Apron servers that sign in
+	// with a token it accepts, as trusted federation's owner
+	// (server.Config.Links): each mirrors the room, and its users chat in
+	// it as remote users. Server().DialLink shares it with a server that
+	// this one connects to.
+	Links func(ctx context.Context, token, stated string) (mirror string, ok bool)
 	// watchInterval, a test's, replaces the default watchInterval.
 	watchInterval time.Duration
 }
@@ -195,6 +199,7 @@ func New(config Config) *Gateway {
 		// which offers apps to open the chat in.
 		Browser: server.BrowserLink(apron.LinkPage),
 		Links:   config.Links,
+		Address: config.Address,
 	})
 	g.server.Handle(commands.ListMethod, router.ListHandler())
 	g.stop = make(chan struct{})

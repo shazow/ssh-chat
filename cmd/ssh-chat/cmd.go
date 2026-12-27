@@ -15,6 +15,7 @@ import (
 	flags "github.com/jessevdk/go-flags"
 	"golang.org/x/crypto/ssh"
 
+	protocol "github.com/apron-chat/apron-server-go/apron"
 	sshchat "github.com/shazow/ssh-chat"
 	"github.com/shazow/ssh-chat/apron"
 	"github.com/shazow/ssh-chat/chat"
@@ -42,7 +43,7 @@ type Options struct {
 	Passphrase string   `long:"unsafe-passphrase" description:"Require an interactive passphrase to connect. Allowlist feature is more secure."`
 
 	ApronBind string   `long:"apron-bind" description:"Host and port, or domain with AutoTLS, to serve apron.chat clients on, such as :8080 or ssh.chat. Any origin may connect."`
-	ApronLink []string `long:"apron-link" description:"Address of an apron.chat server to share the room with, such as wss://apron.example; prints the invite to /remote connect there. Repeatable."`
+	ApronLink []string `long:"apron-link" optional:"yes" optional-value:"" value-name:"DIAL_OUT" description:"Bridge the Apron chat room to another server. DIAL_OUT is an apron:?... scheme URI that includes the server and token parameters. When absent, we listen for another Apron server to dial in with a printed token."`
 
 	RequirePubkey bool `long:"require-pubkey" description:"Refuse connections that do not present a public key, so every user has a key fingerprint. Any key is accepted. Has no effect with --unsafe-passphrase."`
 }
@@ -79,6 +80,12 @@ func main() {
 			fmt.Print(extraHelp)
 		}
 		return
+	}
+	// --apron-link's invite is optional, so it takes one only after "=".
+	for _, arg := range p {
+		if _, err := protocol.ParseLink(arg); err == nil {
+			fail(9, "Use --apron-link=%s, with \"=\", to connect to that server.\n", arg)
+		}
 	}
 
 	if options.Pprof != 0 {
@@ -208,12 +215,12 @@ func main() {
 		if err != nil {
 			fail(9, "Invalid --apron-link: %v\n", err)
 		}
-		gateway := apron.New(apron.Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: Version, Room: bind.room(), Links: links.mirror})
 		apronListener, address, err := bind.open()
 		if err != nil {
 			fail(9, "Failed to listen for Apron on socket: %v\n", err)
 		}
-		links.print(address, bind.room())
+		gateway := apron.New(apron.Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: Version, Room: bind.room(), Address: address, Links: links.mirror})
+		links.start(gateway.Server(), address, bind.room())
 		go func() {
 			fmt.Fprintln(os.Stderr, (&http.Server{Handler: gateway.Handler()}).Serve(apronListener))
 		}()
