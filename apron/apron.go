@@ -305,7 +305,7 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p apron.AuthParams, 
 	// result is queued, so that every user notification sent after it
 	// reaches the connection too.
 	g.mu.Lock()
-	you, others, err := g.signInLocked(user)
+	you, others, err := g.signInLocked(user, true)
 	if err == nil {
 		err = reply.Send(apron.AuthResult{You: you.CompleteWith(apron.User{}, published...)}, others...)
 	}
@@ -348,7 +348,7 @@ func (g *Gateway) connected(ctx context.Context, c *server.Conn) error {
 	// tells it of.
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	you, others, err := g.signInLocked(user)
+	you, others, err := g.signInLocked(user, !conn.remoteUser())
 	if err == nil {
 		c.SetIdentity(you)
 		c.Send(others...)
@@ -398,15 +398,23 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	// leaves the connection as it was, for another auth.
 	joined := make(chan bool, 1)
 	delivered := make(chan struct{})
+	var last apron.LogID
+	deliver := func(m message.Message) { g.deliver(c, user, &last, m) }
+	if conn.remoteUser() {
+		deliver = func(m message.Message) {
+			if b, ok := m.(*barrier); ok {
+				close(b.done)
+			}
+		}
+	}
 	go func() {
 		defer close(delivered)
-		var last apron.LogID
-		user.ConsumeFunc(func(m message.Message) { g.deliver(c, user, &last, m) })
+		user.ConsumeFunc(deliver)
 		if <-joined {
 			c.CloseWithError(errDisconnected)
 		}
 	}()
-	if motd := g.host.Motd(); motd != "" {
+	if motd := g.host.Motd(); motd != "" && !conn.remoteUser() {
 		c.Notify(apron.Notice(g.room, plain(motd)))
 	}
 	_, err := g.host.Join(user)
@@ -433,14 +441,17 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 }
 
 // signInLocked returns what a sign-in tells the member: its user object,
-// and the others in the room, with their statuses (§4.5.4).
-func (g *Gateway) signInLocked(user *message.User) (apron.User, []apron.Frame, error) {
+// and, with others, the others in the room, with their statuses (§4.5.4).
+func (g *Gateway) signInLocked(user *message.User, others bool) (apron.User, []apron.Frame, error) {
 	g.syncLocked()
 	you, ok := g.log.known[user]
 	if !ok {
 		return apron.User{}, nil, errDisconnected
 	}
-	var others []apron.Frame
+	if !others {
+		return you, nil, nil
+	}
+	var frames []apron.Frame
 	for _, other := range g.membersLocked() {
 		if other.UserID == you.UserID {
 			continue
@@ -449,9 +460,9 @@ func (g *Gateway) signInLocked(user *message.User) (apron.User, []apron.Frame, e
 		if err != nil {
 			return apron.User{}, nil, err
 		}
-		others = append(others, frame)
+		frames = append(frames, frame)
 	}
-	return you, others, nil
+	return you, frames, nil
 }
 
 func (g *Gateway) disconnected(c *server.Conn) {
@@ -773,7 +784,11 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *apron.LogID,
 			Ext: apron.Ext{}.With("ssh-chat", map[string]any{"private": true, "to": to}),
 		})
 	case message.PublicMsg, *message.EmoteMsg, *message.AnnounceMsg:
-		g.syncLocked()
+		// Every member is handed the same message: the first to have it
+		// syncs, and the others find it synced.
+		if id, ok := g.ids.Lookup(keyOf(m)); !ok || !g.log.present[id] {
+			g.syncLocked()
+		}
 		// A muted member's own message is not in the history, and gets
 		// its message_id here.
 		id := g.ids.ID(keyOf(m), m.Timestamp())
@@ -833,6 +848,13 @@ type connection struct {
 	client string
 	// remote is who a linked server's connection asked to be.
 	remote apron.User
+}
+
+// remoteUser reports whether the connection is a linked server's user's,
+// which is sent nothing of its own: its link is sent the room.
+func (c *connection) remoteUser() bool {
+	r, _ := c.remote.Ext.Remote()
+	return r.UserID != ""
 }
 
 // at is "@" and the host of a linked server's user, or of its link, which
