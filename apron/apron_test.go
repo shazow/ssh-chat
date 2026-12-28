@@ -162,6 +162,24 @@ func (u *sshUser) expect(want string) string {
 	}
 }
 
+// expectEach waits for a line with each of wants, in any order, as the
+// room sends each message on its own goroutine (chat.Room.Serve).
+func (u *sshUser) expectEach(wants ...string) {
+	u.t.Helper()
+	timeout := time.After(5 * time.Second)
+	for len(wants) > 0 {
+		select {
+		case line, ok := <-u.lines:
+			if !ok {
+				u.t.Fatalf("ssh connection closed waiting for %q", wants)
+			}
+			wants = slices.DeleteFunc(wants, func(want string) bool { return strings.Contains(line, want) })
+		case <-timeout:
+			u.t.Fatalf("no ssh lines with %q", wants)
+		}
+	}
+}
+
 func guest(name string) apron.AuthParams { return apron.AuthParams{Scheme: "guest", Name: name} }
 
 // signIn connects an Apron client to the gateway's Server, in process, and
@@ -1316,7 +1334,7 @@ func TestLinkKick(t *testing.T) {
 		call[apron.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": text}, "ext": map[string]any{"remote": map[string]string{"user_id": "bob"}}})
 	}
 	say("hello")
-	op.expect("bob@mirror.example: hello")
+	op.expectEach("bob@mirror.example joined", "bob@mirror.example: hello")
 	c.gateway.mu.Lock()
 	bob := c.gateway.users["bob@mirror.example"]
 	c.gateway.mu.Unlock()
@@ -1324,7 +1342,7 @@ func TestLinkKick(t *testing.T) {
 		t.Fatalf("bob is %v, want a virtual member", bob)
 	}
 	op.say("/kick bob@mirror.example")
-	op.expect("bob@mirror.example was kicked by op")
+	op.expectEach("bob@mirror.example was kicked by op", "bob@mirror.example left")
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		c.gateway.mu.Lock()
@@ -1339,6 +1357,10 @@ func TestLinkKick(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	say("back")
-	op.expect("bob@mirror.example joined")
-	op.expect("bob@mirror.example: back")
+	op.expectEach("bob@mirror.example joined", "bob@mirror.example: back")
+
+	// Kicking the link itself, named by its server alone, ends its remote
+	// users too: they leave with it.
+	op.say("/kick @mirror.example")
+	op.expectEach("@mirror.example was kicked by op", "bob@mirror.example left")
 }

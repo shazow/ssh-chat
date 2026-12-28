@@ -4,6 +4,8 @@ github.com/apron-chat/apron-server-go v0.0.0-20261216151058-3cc4481abc78 h1:fDVA
 github.com/apron-chat/apron-server-go v0.0.0-20261216151058-3cc4481abc78/go.mod h1:CWcRWuZPuKux7jocUxVKDeIoOeex/87D3fXPpZowGmw=
 github.com/apron-chat/apron-server-go v0.0.0-20261217200224-711fc03b34d4 h1:e8g9cgefdsEdE+CYU9WaNarPnF48a2+cCR30ON0DCmA=
 github.com/apron-chat/apron-server-go v0.0.0-20261217200224-711fc03b34d4/go.mod h1:CWcRWuZPuKux7jocUxVKDeIoOeex/87D3fXPpZowGmw=
+github.com/apron-chat/apron-server-go v0.0.0-20261228022410-1bd5ce977d62 h1:MCUkkBqRK5D3yBuDSX1rD2jroNZv7tYSSZAIKXV68uM=
+github.com/apron-chat/apron-server-go v0.0.0-20261228022410-1bd5ce977d62/go.mod h1:CWcRWuZPuKux7jocUxVKDeIoOeex/87D3fXPpZowGmw=
 github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
 github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
 github.com/jessevdk/go-flags v1.6.1 h1:Cvu5U8UGrLay1rZfv/zP7iLpSHGUZ/Ou68T0iX1bBK4=
