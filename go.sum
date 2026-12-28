@@ -1,13 +1,7 @@
 github.com/alexcesaro/log v0.0.0-20150915221235-61e686294e58 h1:MkpmYfld/S8kXqTYI68DfL8/hHXjHogL120Dy00TIxc=
 github.com/alexcesaro/log v0.0.0-20150915221235-61e686294e58/go.mod h1:YNfsMyWSs+h+PaYkxGeMVmVCX75Zj/pqdjbu12ciCYE=
-github.com/apron-chat/apron-server-go v0.0.0-20261216151058-3cc4481abc78 h1:fDVAaSWMqBBt8Il5Ict7TTEtiI0nUygAS1+xMcd7QMA=
-github.com/apron-chat/apron-server-go v0.0.0-20261216151058-3cc4481abc78/go.mod h1:CWcRWuZPuKux7jocUxVKDeIoOeex/87D3fXPpZowGmw=
-github.com/apron-chat/apron-server-go v0.0.0-20261217200224-711fc03b34d4 h1:e8g9cgefdsEdE+CYU9WaNarPnF48a2+cCR30ON0DCmA=
-github.com/apron-chat/apron-server-go v0.0.0-20261217200224-711fc03b34d4/go.mod h1:CWcRWuZPuKux7jocUxVKDeIoOeex/87D3fXPpZowGmw=
-github.com/apron-chat/apron-server-go v0.0.0-20261228022410-1bd5ce977d62 h1:MCUkkBqRK5D3yBuDSX1rD2jroNZv7tYSSZAIKXV68uM=
-github.com/apron-chat/apron-server-go v0.0.0-20261228022410-1bd5ce977d62/go.mod h1:CWcRWuZPuKux7jocUxVKDeIoOeex/87D3fXPpZowGmw=
-github.com/apron-chat/apron-server-go v0.0.0-20261228043914-ad21759258d4 h1:7le+OYSZdRRyjH3HryJuzKM5Pu3bdcVMr9stPJLlh9c=
-github.com/apron-chat/apron-server-go v0.0.0-20261228043914-ad21759258d4/go.mod h1:CWcRWuZPuKux7jocUxVKDeIoOeex/87D3fXPpZowGmw=
+github.com/apron-chat/apron-server-go v0.0.0-20261228140205-954e5f374b60 h1:g+K4POXuAvLc2mqAsdgTWAPeCbBHS7CpLWouII1rKxo=
+github.com/apron-chat/apron-server-go v0.0.0-20261228140205-954e5f374b60/go.mod h1:CWcRWuZPuKux7jocUxVKDeIoOeex/87D3fXPpZowGmw=
 github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
 github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
 github.com/jessevdk/go-flags v1.6.1 h1:Cvu5U8UGrLay1rZfv/zP7iLpSHGUZ/Ou68T0iX1bBK4=
