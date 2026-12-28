@@ -1319,6 +1319,21 @@ func TestLink(t *testing.T) {
 	ada.expect("robert@mirror.example left")
 }
 
+// A mirror that revokes leaves the room as its link, which ends the link
+// and its users here.
+func TestLinkLeaves(t *testing.T) {
+	c := newChat(t)
+	op := c.sshOp("op")
+	link := aprontest.Connect(t, c.gateway.Server())
+	if _, err := link.Auth(within(t), apron.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	call[apron.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": "hello"}, "ext": map[string]any{"remote": map[string]string{"user_id": "bob"}}})
+	op.expectEach("bob@mirror.example joined", "bob@mirror.example: hello")
+	call[apron.OK](t, link, "room_leave", map[string]any{"room_id": DefaultRoom})
+	op.expectEach("* @mirror.example left", "bob@mirror.example left")
+}
+
 // A linked server's user is a virtual member, sent nothing: an op's /kick
 // ends its connection all the same, and the link's next request as it
 // joins it again.
