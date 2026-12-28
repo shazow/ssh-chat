@@ -374,6 +374,10 @@ func (g *Gateway) connected(ctx context.Context, c *server.Conn) error {
 func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (*message.User, error) {
 	id := sshchat.NewIdentity(conn)
 	user := message.NewUser(id)
+	if conn.remoteUser() {
+		// Sent nothing of its own: its link is sent the room.
+		user = message.NewVirtualUser(id, func() { c.CloseWithError(errDisconnected) })
+	}
 	cfg := user.Config()
 	cfg.Theme = nil // Text goes out unrendered.
 	user.SetConfig(cfg)
@@ -410,24 +414,20 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	// leaves the connection as it was, for another auth.
 	joined := make(chan bool, 1)
 	delivered := make(chan struct{})
-	var last apron.LogID
-	deliver := func(m message.Message) { g.deliver(c, user, &last, m) }
-	if conn.remoteUser() {
-		deliver = func(m message.Message) {
-			if b, ok := m.(*barrier); ok {
-				close(b.done)
+	if user.Virtual() {
+		close(delivered)
+	} else {
+		go func() {
+			defer close(delivered)
+			var last apron.LogID
+			user.ConsumeFunc(func(m message.Message) { g.deliver(c, user, &last, m) })
+			if <-joined {
+				c.CloseWithError(errDisconnected)
 			}
+		}()
+		if motd := g.host.Motd(); motd != "" {
+			c.Notify(apron.Notice(g.room, plain(motd)))
 		}
-	}
-	go func() {
-		defer close(delivered)
-		user.ConsumeFunc(deliver)
-		if <-joined {
-			c.CloseWithError(errDisconnected)
-		}
-	}()
-	if motd := g.host.Motd(); motd != "" && !conn.remoteUser() {
-		c.Notify(apron.Notice(g.room, plain(motd)))
 	}
 	_, err := g.host.Join(user)
 	if err != nil {
@@ -726,6 +726,9 @@ func (b *barrier) To() *message.User { return b.to }
 // a barrier sent the same way arrives, everything queued before it has a
 // goroutine, which has most likely run after a moment's grace.
 func (g *Gateway) settle(ctx context.Context, user *message.User) error {
+	if user.Virtual() {
+		return nil // Sent nothing.
+	}
 	b := &barrier{to: user, done: make(chan struct{})}
 	g.host.Send(b)
 	select {
@@ -749,6 +752,9 @@ const settleGrace = 10 * time.Millisecond
 // room hands a message to every member before HandleMsg returns, so what a
 // request caused comes before its result.
 func (g *Gateway) flush(ctx context.Context, user *message.User) error {
+	if user.Virtual() {
+		return nil // Sent nothing.
+	}
 	b := &barrier{done: make(chan struct{})}
 	if err := user.Send(b); err != nil {
 		return errDisconnected
@@ -776,7 +782,7 @@ func (g *Gateway) flushOthers(ctx context.Context, except *message.User) {
 	g.mu.Lock()
 	others := make(map[*message.User]*server.Conn, len(g.members))
 	for user, conn := range g.members {
-		if user != except {
+		if user != except && !user.Virtual() {
 			others[user] = conn
 		}
 	}

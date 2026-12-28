@@ -1300,3 +1300,45 @@ func TestLink(t *testing.T) {
 	call[apron.OK](t, link, "room_leave", map[string]any{"room_id": DefaultRoom, "ext": actAs})
 	ada.expect("robert@mirror.example left")
 }
+
+// A linked server's user is a virtual member, sent nothing: an op's /kick
+// ends its connection all the same, and the link's next request as it
+// joins it again.
+func TestLinkKick(t *testing.T) {
+	c := newChat(t)
+	op := c.sshOp("op")
+	link := aprontest.Connect(t, c.gateway.Server())
+	if _, err := link.Auth(within(t), apron.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	say := func(text string) {
+		t.Helper()
+		call[apron.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": text}, "ext": map[string]any{"remote": map[string]string{"user_id": "bob"}}})
+	}
+	say("hello")
+	op.expect("bob@mirror.example: hello")
+	c.gateway.mu.Lock()
+	bob := c.gateway.users["bob@mirror.example"]
+	c.gateway.mu.Unlock()
+	if bob == nil || !bob.Virtual() {
+		t.Fatalf("bob is %v, want a virtual member", bob)
+	}
+	op.say("/kick bob@mirror.example")
+	op.expect("bob@mirror.example was kicked by op")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c.gateway.mu.Lock()
+		_, open := c.gateway.members[bob]
+		c.gateway.mu.Unlock()
+		if !open {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the kicked member's connection stayed open")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	say("back")
+	op.expect("bob@mirror.example joined")
+	op.expect("bob@mirror.example: back")
+}
