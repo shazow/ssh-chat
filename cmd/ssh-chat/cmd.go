@@ -12,6 +12,7 @@ import (
 
 	"github.com/alexcesaro/log"
 	"github.com/alexcesaro/log/golog"
+	"github.com/apron-chat/apron-server-go/apron/server"
 	flags "github.com/jessevdk/go-flags"
 	"golang.org/x/crypto/ssh"
 
@@ -204,16 +205,16 @@ func main() {
 		if err != nil {
 			fail(9, "Invalid --apron-bind %q: %v\n", options.ApronBind, err)
 		}
-		links, err := newApronLinks(linkSecret, options.ApronLink)
+		links, err := server.NewLinkTokens(linkSecret, options.ApronLink...)
 		if err != nil {
 			fail(9, "Invalid --apron-link: %v\n", err)
 		}
-		gateway := apron.New(apron.Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: Version, Room: bind.room(), Links: links.mirror})
+		gateway := apron.New(apron.Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: Version, Room: bind.room(), Links: links.Mirror})
 		apronListener, address, err := bind.open()
 		if err != nil {
 			fail(9, "Failed to listen for Apron on socket: %v\n", err)
 		}
-		links.print(address, bind.room())
+		printLinks(links, address, bind.room())
 		go func() {
 			fmt.Fprintln(os.Stderr, (&http.Server{Handler: gateway.Handler()}).Serve(apronListener))
 		}()

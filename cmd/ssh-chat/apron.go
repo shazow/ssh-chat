@@ -1,11 +1,7 @@
 package main
 
 import (
-	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/base64"
 	"fmt"
 	"net"
 	"os"
@@ -13,6 +9,7 @@ import (
 	"strings"
 
 	protocol "github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/shazow/ssh-chat/apron"
 	"golang.org/x/crypto/acme/autocert"
 )
@@ -82,36 +79,10 @@ func (b apronBind) open() (net.Listener, string, error) {
 	return tls.NewListener(l, m.TLSConfig()), "wss://" + b.domain + "/", nil
 }
 
-// apronLinks are the servers --apron-link shares the room with, by the
-// token each signs in with. A token derives from the host key and the
-// whole --apron-link value, so an invite works across restarts, and any
-// change to the value, such as adding #2, revokes the old invite.
-type apronLinks map[string]string
-
-func newApronLinks(secret []byte, values []string) (apronLinks, error) {
-	links := apronLinks{}
-	for _, value := range values {
-		address, _, _ := strings.Cut(value, "#")
-		mirror, err := protocol.NormalizeAddress(address)
-		if err != nil {
-			return nil, err
-		}
-		mac := hmac.New(sha256.New, secret)
-		mac.Write([]byte("apron-link " + value))
-		links[base64.RawURLEncoding.EncodeToString(mac.Sum(nil))] = mirror
-	}
-	return links, nil
-}
-
-// mirror is apron.Config.Links: the server a token is the link of.
-func (l apronLinks) mirror(_ context.Context, token string) (string, bool) {
-	mirror, ok := l[token]
-	return mirror, ok
-}
-
-// print prints the invite of each server, which its admin connects with.
-func (l apronLinks) print(address, room string) {
-	for token, mirror := range l {
+// printLinks prints the invite of each server that --apron-link shares
+// the room with, which its admin connects with.
+func printLinks(links server.LinkTokens, address, room string) {
+	for token, mirror := range links {
 		invite := protocol.Link{Server: address, Room: room, Token: token}.URL(protocol.LinkPage)
 		fmt.Printf("Share with %s: /remote connect `%s`\n", mirror, invite)
 	}
