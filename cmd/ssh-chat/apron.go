@@ -83,19 +83,21 @@ func (b apronBind) open() (net.Listener, string, error) {
 }
 
 // apronLinks are the servers --apron-link shares the room with, by the
-// token each signs in with: derived from the host key, so that an invite
-// works across restarts.
+// token each signs in with. A token derives from the host key and the
+// whole --apron-link value, so an invite works across restarts, and any
+// change to the value, such as adding #2, revokes the old invite.
 type apronLinks map[string]string
 
-func newApronLinks(secret []byte, mirrors []string) (apronLinks, error) {
+func newApronLinks(secret []byte, values []string) (apronLinks, error) {
 	links := apronLinks{}
-	for _, mirror := range mirrors {
-		mirror, err := protocol.NormalizeAddress(mirror)
+	for _, value := range values {
+		address, _, _ := strings.Cut(value, "#")
+		mirror, err := protocol.NormalizeAddress(address)
 		if err != nil {
 			return nil, err
 		}
 		mac := hmac.New(sha256.New, secret)
-		mac.Write([]byte("apron-link " + mirror))
+		mac.Write([]byte("apron-link " + value))
 		links[base64.RawURLEncoding.EncodeToString(mac.Sum(nil))] = mirror
 	}
 	return links, nil

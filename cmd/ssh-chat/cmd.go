@@ -42,7 +42,7 @@ type Options struct {
 	Passphrase string   `long:"unsafe-passphrase" description:"Require an interactive passphrase to connect. Allowlist feature is more secure."`
 
 	ApronBind string   `long:"apron-bind" description:"Host and port, or domain with AutoTLS, to serve apron.chat clients on, such as :8080 or ssh.chat. Any origin may connect."`
-	ApronLink []string `long:"apron-link" description:"Address of an apron.chat server to share the room with, such as wss://apron.example; prints the invite to /remote connect there. Repeatable."`
+	ApronLink []string `long:"apron-link" description:"Address of an apron.chat server to share the room with, such as wss://apron.example; prints the invite to /remote connect there. Changing the value, such as adding #2, revokes the old invite. Repeatable."`
 
 	RequirePubkey bool `long:"require-pubkey" description:"Refuse connections that do not present a public key, so every user has a key fingerprint. Any key is accepted. Has no effect with --unsafe-passphrase."`
 }

@@ -41,21 +41,34 @@ func TestParseApronBind(t *testing.T) {
 	}
 }
 
-// --apron-link's tokens derive from the host key and the normalized
-// address, so that an invite works across restarts, and only with that key.
+// --apron-link's tokens derive from the host key and the whole value, so
+// that an invite works across restarts, only with that key, and no longer
+// once the value changes.
 func TestApronLinks(t *testing.T) {
-	links, err := newApronLinks([]byte("key"), []string{"WSS://Mirror.example/ws"})
+	links, err := newApronLinks([]byte("key"), []string{"wss://mirror.example/ws"})
 	if err != nil || len(links) != 1 {
 		t.Fatalf("newApronLinks: %v, %v", links, err)
 	}
 	again, _ := newApronLinks([]byte("key"), []string{"wss://mirror.example/ws"})
 	other, _ := newApronLinks([]byte("other key"), []string{"wss://mirror.example/ws"})
+	changed, err := newApronLinks([]byte("key"), []string{"wss://mirror.example/ws#2"})
+	if err != nil {
+		t.Fatalf("newApronLinks with #2: %v", err)
+	}
 	for token := range links {
 		if mirror, ok := again.mirror(context.Background(), token); !ok || mirror != "wss://mirror.example/ws" {
-			t.Errorf("the same key and address: %q, %v", mirror, ok)
+			t.Errorf("the same key and value: %q, %v", mirror, ok)
 		}
 		if _, ok := other.mirror(context.Background(), token); ok {
 			t.Error("another key's token signs in")
+		}
+		if _, ok := changed.mirror(context.Background(), token); ok {
+			t.Error("the old token signs in after the value changed")
+		}
+	}
+	for token := range changed {
+		if mirror, ok := changed.mirror(context.Background(), token); !ok || mirror != "wss://mirror.example/ws" {
+			t.Errorf("with #2: %q, %v", mirror, ok)
 		}
 	}
 	if _, err := newApronLinks([]byte("key"), []string{"mirror.example"}); err == nil {
