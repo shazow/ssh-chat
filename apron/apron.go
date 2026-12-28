@@ -389,7 +389,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 		// A link is named by its server alone.
 		var name string
 		if local, _ := conn.remote.Ext.Remote(); local.UserID != "" {
-			name = cmp.Or(sanitize.Name(conn.remote.Name), sanitize.Name(local.UserID), "user")
+			name = cmp.Or(sanitize.Name(conn.remote.Name), sanitize.Name(local.UserID))
 		}
 		id.SetName(name + at)
 	case id.ID() == "":
