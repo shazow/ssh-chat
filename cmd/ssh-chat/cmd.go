@@ -92,6 +92,9 @@ func main() {
 		fmt.Println(Version)
 		return
 	}
+	if len(options.ApronLink) > 0 && options.ApronBind == "" {
+		fail(9, "--apron-link shares the room served with --apron-bind, which is not set\n")
+	}
 
 	// Figure out the log level
 	numVerbose := len(options.Verbose)
