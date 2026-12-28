@@ -19,6 +19,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
 	"github.com/apron-chat/apron-server-go/apron/bot"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/coder/websocket"
@@ -1257,14 +1258,14 @@ func TestLink(t *testing.T) {
 	ada := c.ssh("ada")
 	link := aprontest.Connect(t, c.gateway.Server())
 	result, err := link.Auth(within(t), apron.AuthParams{Scheme: "token", Token: "secret"})
-	if r, _ := result.You.Ext.Remote(); err != nil || r.Server != testMirror {
+	if r, _ := remote.Of(result.You.Ext); err != nil || r.Server != testMirror {
 		t.Fatalf("link sign-in: %+v, %v", result.You, err)
 	}
 	// The link is named by its server alone, and the room's record lists
 	// it.
 	ada.expect("@mirror.example joined")
 	listed := call[apron.RoomListResult](t, link, "room_list", map[string]any{"room_id": DefaultRoom, "members": true})
-	if len(listed.Joined) != 1 || !slices.Equal(listed.Joined[0].Ext.RemoteLinks(), []string{testMirror}) {
+	if len(listed.Joined) != 1 || !slices.Equal(remote.Links(listed.Joined[0].Ext), []string{testMirror}) {
 		t.Fatalf("the link's room_list: %+v", listed)
 	}
 
@@ -1277,10 +1278,10 @@ func TestLink(t *testing.T) {
 	// messages.
 	ada.expect("bob@mirror.example: hello from the mirror")
 	m := expect(t, link, said("hello from the mirror"))
-	if r, _ := m.From.Ext.Remote(); m.From.UserID != "bob@mirror.example" || m.From.Name != "bob" || r.Server != testMirror || r.UserID != "bob" {
+	if r, _ := remote.Of(m.From.Ext); m.From.UserID != "bob@mirror.example" || m.From.Name != "bob" || r.Server != testMirror || r.UserID != "bob" {
 		t.Errorf("bob's message is from %+v", m.From)
 	}
-	if r, _ := m.Ext.Remote(); !r.Equal(apron.Remote{Server: testMirror, UserID: "bob"}) {
+	if r, _ := remote.Of(m.Ext); !r.Equal(remote.Ext{Server: testMirror, UserID: "bob"}) {
 		t.Errorf("bob's message has remote %+v", r)
 	}
 
@@ -1291,7 +1292,7 @@ func TestLink(t *testing.T) {
 	page := call[apron.HistoryResult](t, link, "history", map[string]any{"limit": 100})
 	found := false
 	for _, m := range page.Messages {
-		r, _ := m.From.Ext.Remote()
+		r, _ := remote.Of(m.From.Ext)
 		found = found || m.Body.Text == "hello from the mirror" && r.UserID == "bob"
 	}
 	if !found {
@@ -1301,7 +1302,7 @@ func TestLink(t *testing.T) {
 	for _, membership := range page.Memberships {
 		for _, member := range membership.Members {
 			id := member.User.UserID
-			if _, ok := member.User.Ext.Remote(); ok != (id == "mirror.example" || strings.Contains(id, "@")) {
+			if _, ok := remote.Of(member.User.Ext); ok != (id == "mirror.example" || strings.Contains(id, "@")) {
 				t.Errorf("membership of %+v", member.User)
 			}
 		}

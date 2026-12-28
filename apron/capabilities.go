@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 
 	"github.com/shazow/ssh-chat/chat/message"
@@ -58,24 +59,24 @@ func (g *Gateway) recordedLocked(user *message.User) apron.User {
 // ssh-chat adds, as ext:remote keeps the name its server gives, and a
 // link's its host. sshName is its inverse.
 func apronName(name string, ext apron.Ext) string {
-	r, ok := ext.Remote()
+	r, ok := remote.Of(ext)
 	if !ok {
 		return name
 	}
-	host := apron.IDHost(r.Server)
+	host := remote.IDHost(r.Server)
 	return cmp.Or(strings.TrimSuffix(name, "@"+host), host)
 }
 
 // sshName returns the ssh-chat name of the member whose user object is u.
 func sshName(u apron.User) string {
-	r, ok := u.Ext.Remote()
+	r, ok := remote.Of(u.Ext)
 	switch {
 	case !ok:
 		return u.Name
 	case r.UserID == "":
-		return "@" + apron.IDHost(r.Server)
+		return "@" + remote.IDHost(r.Server)
 	}
-	return u.Name + "@" + apron.IDHost(r.Server)
+	return u.Name + "@" + remote.IDHost(r.Server)
 }
 
 // membersLocked returns the room's members as clients were last told of
@@ -95,7 +96,7 @@ func (g *Gateway) membersLocked() []apron.CurrentUser {
 func (g *Gateway) roomLocked() apron.Room {
 	room := apron.Room{RoomID: g.room, LogID: g.roomLogID, Description: g.topic}
 	if len(g.links) > 0 {
-		room.Ext = apron.Ext{}.With(apron.RemoteExt, apron.Remote{Links: g.links})
+		room.Ext = apron.Ext{}.With(remote.Key, remote.Ext{Links: g.links})
 	}
 	return room
 }
@@ -115,7 +116,7 @@ func (g *Gateway) roomViewLocked() apron.RoomView {
 func (g *Gateway) syncTopicLocked() {
 	topic, links := g.host.Topic(), []string{}
 	for _, u := range g.log.known {
-		if r, ok := u.Ext.Remote(); ok && r.UserID == "" {
+		if r, ok := remote.Of(u.Ext); ok && r.UserID == "" {
 			links = append(links, r.Server)
 		}
 	}

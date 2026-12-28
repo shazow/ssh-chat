@@ -58,6 +58,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/shazow/rateio"
@@ -341,7 +342,7 @@ func (g *Gateway) connected(ctx context.Context, c *server.Conn) error {
 		name = u.UserID
 	}
 	conn := &connection{conn: c, name: name, client: "apron local"}
-	if _, ok := u.Ext.Remote(); ok {
+	if _, ok := remote.Of(u.Ext); ok {
 		// A linked server's user, or its link (Config.Links), keeps the
 		// user_id and ext.remote it asked for.
 		conn.remote = u
@@ -388,7 +389,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 		// nobody else can take a linked server's user's.
 		// A link is named by its server alone.
 		var name string
-		if local, _ := conn.remote.Ext.Remote(); local.UserID != "" {
+		if local, _ := remote.Of(conn.remote.Ext); local.UserID != "" {
 			name = cmp.Or(sanitize.Name(conn.remote.Name), sanitize.Name(local.UserID))
 		}
 		id.SetName(name + at)
@@ -893,15 +894,15 @@ type connection struct {
 // remoteUser reports whether the connection is a linked server's user's,
 // which is sent nothing of its own: its link is sent the room.
 func (c *connection) remoteUser() bool {
-	r, _ := c.remote.Ext.Remote()
+	r, _ := remote.Of(c.remote.Ext)
 	return r.UserID != ""
 }
 
 // at is "@" and the host of a linked server's user, or of its link, which
 // ends its name, or "".
 func (c *connection) at() string {
-	if r, ok := c.remote.Ext.Remote(); ok {
-		return "@" + apron.IDHost(r.Server)
+	if r, ok := remote.Of(c.remote.Ext); ok {
+		return "@" + remote.IDHost(r.Server)
 	}
 	return ""
 }

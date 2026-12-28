@@ -12,7 +12,7 @@ import (
 
 	"github.com/alexcesaro/log"
 	"github.com/alexcesaro/log/golog"
-	"github.com/apron-chat/apron-server-go/apron/server"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	flags "github.com/jessevdk/go-flags"
 	"golang.org/x/crypto/ssh"
 
@@ -210,7 +210,7 @@ func main() {
 		if err != nil {
 			fail(9, "Invalid --apron-bind %q: %v\n", options.ApronBind, err)
 		}
-		links, err := server.NewLinkTokens(linkSecret, options.ApronLink...)
+		links, err := remote.NewTokens(linkSecret, options.ApronLink...)
 		if err != nil {
 			fail(9, "Invalid --apron-link: %v\n", err)
 		}

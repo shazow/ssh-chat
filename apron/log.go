@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 
 	"github.com/shazow/ssh-chat/chat"
@@ -246,8 +247,8 @@ func (g *Gateway) classifyLocked(id apron.LogID, text string, members []*chat.Me
 // recordLocked returns the record of a message in the log.
 func (g *Gateway) recordLocked(m message.Message, id apron.LogID) (apron.Record, bool) {
 	snapshot := func(from apron.User, body apron.Body, ext apron.Ext) (apron.Record, bool) {
-		if r, ok := from.Ext.Remote(); ok && r.UserID != "" {
-			ext = ext.With(apron.RemoteExt, apron.Remote{Server: r.Server, UserID: r.UserID})
+		if r, ok := remote.Of(from.Ext); ok && r.UserID != "" {
+			ext = ext.With(remote.Key, remote.Ext{Server: r.Server, UserID: r.UserID})
 		}
 		return apron.Record{LogID: id, Message: &apron.Message{
 			MessageID: id, LogID: id, RoomID: g.room, From: from, Body: body,
