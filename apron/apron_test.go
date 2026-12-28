@@ -62,6 +62,7 @@ func newChat(t *testing.T) *testChat {
 		Links: func(_ context.Context, token string) (string, bool) { return testMirror, token == "secret" },
 	})
 	gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(100, time.Second) }
+	gateway.linkLimiter = gateway.limiter
 	web := httptest.NewServer(gateway.Handler())
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1115,6 +1116,48 @@ func TestRateLimited(t *testing.T) {
 	if delay, _, _ := apron.RetryDelay(err); delay != 3*time.Second {
 		t.Errorf("retry_after: %s (%v), want 3s", delay, err)
 	}
+}
+
+// A linked server's users share a rate with their link, so that one link
+// can't flood the room under many names; the room is told, once a while,
+// that it is throttled.
+func TestLinkRateLimited(t *testing.T) {
+	c := newChat(t)
+	c.gateway.linkLimiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(2, time.Minute) }
+	ada := c.ssh("ada")
+	link := aprontest.Connect(t, c.gateway.Server())
+	if _, err := link.Auth(within(t), apron.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	postAs := func(user string) error {
+		_, err := aprontest.Call[apron.MessageResult](within(t), link, "message", map[string]any{
+			"room_id": DefaultRoom, "body": map[string]string{"text": "hi from " + user},
+			"ext": map[string]any{"remote": map[string]string{"user_id": user}},
+		})
+		return err
+	}
+	for _, user := range []string{"bob", "carol"} {
+		if err := postAs(user); err != nil {
+			t.Fatalf("%s: %v", user, err)
+		}
+	}
+	// A third name is the same link, over its rate.
+	if err := postAs("dave"); !errors.Is(err, apron.ErrRetryAfter) {
+		t.Fatalf("over the link's limit: %v, want retry_after", err)
+	}
+	ada.expect("Messages from mirror.example are being throttled")
+	if err := postAs("erin"); !errors.Is(err, apron.ErrRetryAfter) {
+		t.Fatalf("over the link's limit again: %v, want retry_after", err)
+	}
+	// Once a while: an SSH user's message comes next, with no second
+	// notice before it.
+	ada.say("still here")
+	if line := ada.expect("still here"); strings.Contains(line, "throttled") {
+		t.Errorf("told twice: %q", line)
+	}
+	// Other members keep their own rates.
+	ben, _ := c.signIn("ben")
+	post(t, ben, "unaffected")
 }
 
 // A message of several lines is posted whole or refused: a line too long

@@ -124,6 +124,13 @@ type Gateway struct {
 	roomLogID apron.LogID
 	// limiter makes each member's input limiter, as for SSH users.
 	limiter func() rateio.Limiter
+	// linkLimiter makes the input limiter a linked server's users share,
+	// with its link, so that one link can't flood the room under many
+	// names; linkLimits are theirs, and throttled when the room was last
+	// told one was throttled, by "@" and the server's host (session.at).
+	linkLimiter func() rateio.Limiter
+	linkLimits  map[string]rateio.Limiter
+	throttled   map[string]time.Time
 	// stop ends watch.
 	stop     chan struct{}
 	stopOnce sync.Once
@@ -162,6 +169,11 @@ func New(config Config) *Gateway {
 		exts:    make(map[*message.User]apron.Ext),
 		members: make(map[*message.User]*server.Conn),
 		limiter: func() rateio.Limiter { return rateio.NewSimpleLimiter(3, 3*time.Second) },
+		// Five members' worth: a link carries many people, and the SSH
+		// users read them all.
+		linkLimiter: func() rateio.Limiter { return rateio.NewSimpleLimiter(15, 3*time.Second) },
+		linkLimits:  make(map[string]rateio.Limiter),
+		throttled:   make(map[string]time.Time),
 	}
 	if g.history == nil {
 		g.history = message.NewHistory(0)
@@ -499,7 +511,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 			return err
 		}
 	}
-	if err := checkRate(s); err != nil {
+	if err := g.checkRate(s); err != nil {
 		return err
 	}
 	var posted []message.PublicMsg
@@ -615,7 +627,7 @@ func (g *Gateway) check(s *session, line string) error {
 	if err := checkLength(line); err != nil {
 		return err
 	}
-	return checkRate(s)
+	return g.checkRate(s)
 }
 
 // checkLength refuses a line longer than ssh-chat takes.
@@ -626,14 +638,41 @@ func checkLength(line string) error {
 	return nil
 }
 
-// checkRate counts one line against the member's rate, and refuses it past
-// the limit.
-func checkRate(s *session) error {
+// checkRate counts one line against the member's rate, and a linked
+// server's user's against its link's too, and refuses it past either
+// limit. The room is told when a link is throttled, once a while.
+func (g *Gateway) checkRate(s *session) error {
 	if s.limit.Count(1) != nil {
 		return apron.RetryAfter("Rate limiting is in effect", 3*time.Second)
 	}
-	return nil
+	if s.at == "" {
+		return nil
+	}
+	g.mu.Lock()
+	limit := g.linkLimits[s.at]
+	if limit == nil {
+		limit = g.linkLimiter()
+		g.linkLimits[s.at] = limit
+	}
+	err := limit.Count(1)
+	tell := err != nil && time.Since(g.throttled[s.at]) >= throttleNotice
+	if tell {
+		g.throttled[s.at] = time.Now()
+	}
+	g.mu.Unlock()
+	if err == nil {
+		return nil
+	}
+	server := strings.TrimPrefix(s.at, "@")
+	if tell {
+		g.host.Send(message.NewAnnounceMsg(fmt.Sprintf("Messages from %s are being throttled: it is sending too many.", server)))
+	}
+	return apron.RetryAfter("Rate limiting is in effect for "+server, 3*time.Second)
 }
+
+// throttleNotice is how often, at most, the room is told that a link is
+// throttled.
+const throttleNotice = time.Minute
 
 // withNames returns a body's text with each mention written as the
 // member's name, which is how SSH users see one another.
