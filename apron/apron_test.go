@@ -1379,3 +1379,48 @@ func TestLinkKick(t *testing.T) {
 	op.say("/kick @mirror.example")
 	op.expectEach("@mirror.example was kicked by op", "bob@mirror.example left")
 }
+
+// A linked server's user that comes back is a member of its own, with the
+// same user_id: the first one's leaving the log forgets neither the
+// user_id's member nor the requests kept of it (§1.2).
+func TestLinkUserComesBack(t *testing.T) {
+	c := newChat(t)
+	op := c.sshOp("op")
+	link := aprontest.Connect(t, c.gateway.Server())
+	if _, err := link.Auth(within(t), apron.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	as := func(user string) map[string]any { return map[string]any{"remote": map[string]string{"user_id": user}} }
+	call[apron.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": "hello"}, "ext": as("bob")})
+	op.expectEach("bob@mirror.example joined", "bob@mirror.example: hello")
+	call[apron.OK](t, link, "room_leave", map[string]any{"room_id": DefaultRoom, "ext": as("bob")})
+	op.expect("bob@mirror.example left")
+	again := `{"method":"message","id":"again","params":{"room_id":"` + DefaultRoom + `","body":{"text":"back"},"ext":{"remote":{"user_id":"bob"}}}}`
+	resend := func() aprontest.Frame {
+		t.Helper()
+		if err := link.Send(within(t), []byte(again)); err != nil {
+			t.Fatal(err)
+		}
+		f, err := link.Expect(within(t), func(f aprontest.Frame) bool { return f.ID == "again" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	first := resend()
+	op.expectEach("bob@mirror.example joined", "bob@mirror.example: back")
+	// The first bob's hello leaves the log.
+	for i := range 25 {
+		call[apron.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": fmt.Sprint("filler ", i)}, "ext": as("carol")})
+	}
+	op.expect("carol@mirror.example: filler 24")
+	c.gateway.mu.Lock()
+	bob := c.gateway.users["bob@mirror.example"]
+	c.gateway.mu.Unlock()
+	if bob == nil {
+		t.Fatal("bob@mirror.example has no member")
+	}
+	if second := resend(); string(second.Raw) != string(first.Raw) {
+		t.Fatalf("a resend got %s, the original %s", second.Raw, first.Raw)
+	}
+}
