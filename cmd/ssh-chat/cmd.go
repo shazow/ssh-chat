@@ -132,7 +132,9 @@ func main() {
 			fail(3, "Failed to read identity private key: %v\n", err)
 		}
 		if linkSecret == nil {
-			linkSecret, _ = os.ReadFile(privateKeyPath)
+			if linkSecret, err = os.ReadFile(privateKeyPath); err != nil {
+				fail(3, "Failed to read identity private key: %v\n", err)
+			}
 		}
 
 		config.AddHostKey(signer)
