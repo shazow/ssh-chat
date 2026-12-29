@@ -29,7 +29,7 @@ func (g *Gateway) userIDLocked(user *message.User) string {
 	if id, ok := g.userIDs[user]; ok {
 		return id
 	}
-	id := keyID(user)
+	id := g.keyID(user)
 	if id == "" || g.inRoom(g.users[id]) {
 		id = randomID()
 	}
@@ -50,17 +50,28 @@ func (g *Gateway) inRoom(user *message.User) bool {
 // which Appendix A.3 lets a mention hold.
 var idEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
-// keyID returns the user_id of an SSH user with a public key: u and 80 bits
-// of the SHA-256 of the key, the hash its fingerprint shows, such as
-// uw6oajmx6fzoth7gf; the same on every connection and every run. It
-// returns "" for a user without a key.
-func keyID(user *message.User) string {
+// keyID returns the user_id of an SSH user with a public key: u and 80
+// bits of the SHA-256 of the server's host key and the user's key, such as
+// uw6oajmx6fzoth7gf; the same on every connection and every run of this
+// server, and another on another server. It returns "" for a user without
+// a key.
+func (g *Gateway) keyID(user *message.User) string {
 	k, ok := user.Identifier.(interface{ PublicKey() ssh.PublicKey })
 	if !ok || k.PublicKey() == nil {
 		return ""
 	}
-	sum := sha256.Sum256(k.PublicKey().Marshal())
-	return "u" + idEncoding.EncodeToString(sum[:10])
+	h := sha256.New()
+	h.Write(g.hostKey)
+	h.Write(k.PublicKey().Marshal())
+	return "u" + idEncoding.EncodeToString(h.Sum(nil)[:10])
+}
+
+// marshal returns key in the SSH wire format, or nil for no key.
+func marshal(key ssh.PublicKey) []byte {
+	if key == nil {
+		return nil
+	}
+	return key.Marshal()
 }
 
 // randomID returns a user_id of 80 random bits, in keyID's form, which

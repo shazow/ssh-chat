@@ -50,6 +50,12 @@ func newChat(t *testing.T) *testChat {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newChatWith(t, key)
+}
+
+// newChatWith is newChat with the host key key.
+func newChatWith(t *testing.T, key ssh.Signer) *testChat {
+	t.Helper()
 	auth := sshchat.NewAuth()
 	config := sshd.MakeAuth(auth)
 	config.AddHostKey(key)
@@ -62,7 +68,7 @@ func newChat(t *testing.T) *testChat {
 	// The watch runs often, so that a test sees a change it alone notices,
 	// such as of a member's op, soon.
 	gateway := New(Config{
-		Host: host, Auth: auth, History: host.HistoryBuffer(), Version: "test", watchInterval: 10 * time.Millisecond,
+		Host: host, Auth: auth, History: host.HistoryBuffer(), Version: "test", HostKey: key.PublicKey(), watchInterval: 10 * time.Millisecond,
 		Links: func(_ context.Context, token string) (string, bool) { return testMirror, token == "secret" },
 	})
 	gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(100, time.Second) }
@@ -1256,11 +1262,12 @@ func TestUserIDs(t *testing.T) {
 		seen[id] = who
 	}
 
-	c := newChat(t)
+	hostKey := newKey(t)
+	c := newChatWith(t, hostKey)
 	alice := c.sshWith("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
 	aliceID := c.userID("alice")
-	if sum := sha256.Sum256(aliceKey.PublicKey().Marshal()); aliceID != "u"+idEncoding.EncodeToString(sum[:10]) {
-		t.Errorf("alice's user_id %s is not her key's", aliceID)
+	if sum := sha256.Sum256(append(hostKey.PublicKey().Marshal(), aliceKey.PublicKey().Marshal()...)); aliceID != "u"+idEncoding.EncodeToString(sum[:10]) {
+		t.Errorf("alice's user_id %s is not her key's on this server", aliceID)
 	}
 	give("alice", aliceID)
 	c.sshWith("bob", sshd.NewClientConfigWithKey("bob", bobKey))
@@ -1288,7 +1295,7 @@ func TestUserIDs(t *testing.T) {
 
 	// After a restart, the same keys give the same user_ids, and nobody
 	// else gets one given before.
-	c = newChat(t)
+	c = newChatWith(t, hostKey)
 	c.ssh("gina")
 	give("gina again", c.userID("gina"))
 	_, ada = c.signIn("ada")
@@ -1298,6 +1305,13 @@ func TestUserIDs(t *testing.T) {
 	c.sshWith("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
 	if id := c.userID("alice"); id != aliceID {
 		t.Errorf("alice is %s after a restart, was %s", id, aliceID)
+	}
+
+	// Another server gives alice's key another user_id.
+	c = newChat(t)
+	c.sshWith("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
+	if id := c.userID("alice"); id == aliceID {
+		t.Errorf("alice has user_id %s on another server too", id)
 	}
 }
 

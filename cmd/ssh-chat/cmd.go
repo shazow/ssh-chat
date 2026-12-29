@@ -118,7 +118,8 @@ func main() {
 	config.ServerVersion = "SSH-2.0-Go ssh-chat"
 	// FIXME: Should we be using config.NoClientAuth = true by default?
 
-	var linkSecret []byte // what --apron-link's tokens derive from
+	var linkSecret []byte     // what --apron-link's tokens derive from
+	var hostKey ssh.PublicKey // what Apron user_ids mix in
 	for _, privateKeyPath := range options.Identity {
 		if strings.HasPrefix(privateKeyPath, "~/") {
 			user, err := user.Current()
@@ -137,6 +138,9 @@ func main() {
 			}
 		}
 
+		if hostKey == nil {
+			hostKey = signer.PublicKey()
+		}
 		config.AddHostKey(signer)
 		fmt.Printf("Added server identity: %s\n", sshd.Fingerprint(signer.PublicKey()))
 	}
@@ -214,7 +218,7 @@ func main() {
 		if err != nil {
 			fail(9, "Invalid --apron-link: %v\n", err)
 		}
-		gateway := apron.New(apron.Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: Version, Room: bind.room(), Links: links.Mirror})
+		gateway := apron.New(apron.Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: Version, Room: bind.room(), Links: links.Mirror, HostKey: hostKey})
 		apronListener, address, err := bind.open()
 		if err != nil {
 			fail(9, "Failed to listen for Apron on socket: %v\n", err)

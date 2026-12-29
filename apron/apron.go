@@ -98,6 +98,10 @@ type Config struct {
 	// in with a token it accepts mirrors the room, and its users chat in
 	// it as remote users.
 	Links func(ctx context.Context, token string) (mirror string, ok bool)
+	// HostKey is the server's SSH host key. An SSH user's user_id is a
+	// hash of it and the user's key, so the same key has another user_id
+	// on each server.
+	HostKey ssh.PublicKey
 	// watchInterval, a test's, replaces the default watchInterval.
 	watchInterval time.Duration
 }
@@ -108,6 +112,8 @@ type Gateway struct {
 	auth    *sshchat.Auth
 	history *message.History
 	version string
+	// hostKey is Config.HostKey, as keyID hashes it.
+	hostKey []byte
 	server  *server.Server
 	clock   server.Clock
 	ids     server.MessageIDs[msgKey]
@@ -166,6 +172,7 @@ func New(config Config) *Gateway {
 		auth:    config.Auth,
 		history: config.History,
 		version: config.Version,
+		hostKey: marshal(config.HostKey),
 		userIDs: make(map[*message.User]string),
 		users:   make(map[string]*message.User),
 		exts:    make(map[*message.User]apron.Ext),
