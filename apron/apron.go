@@ -495,16 +495,25 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 	s, _ := c.Data().(*session)
 	// Every new message's result has its message_id, so one ssh-chat
 	// would post nothing of, as with no text or only blank lines, is
-	// refused (§3.5.1).
+	// refused (§3.5.1). Each line is posted as SSH users read it, and its
+	// record keeps its text as written, with the mentions it refers to.
 	var lines []string
-	for line := range strings.SplitSeq(strings.ReplaceAll(g.withNames(p.Body), "\r\n", "\n"), "\n") {
-		if line = strings.TrimRight(line, " \t"); line != "" {
-			lines = append(lines, line)
+	var bodies []apron.Body
+	g.mu.Lock()
+	from, rest := apron.User{Ext: g.exts[s.user]}, slices.Clone(p.Body.Mentions)
+	for text := range strings.SplitSeq(strings.ReplaceAll(p.Body.Text, "\r\n", "\n"), "\n") {
+		if text = strings.TrimRight(text, " \t"); text != "" {
+			line, mentioned := g.forSSHLocked(apron.Message{From: from, Body: apron.Body{Text: text, Mentions: p.Body.Mentions}})
+			lines, bodies = append(lines, line), append(bodies, apron.Body{Text: text, Mentions: mentioned})
+			rest = slices.DeleteFunc(rest, func(id string) bool { return slices.Contains(mentioned, id) })
 		}
 	}
+	g.mu.Unlock()
 	if len(lines) == 0 {
 		return apron.InvalidParams("A new message needs text")
 	}
+	// Those the text does not show are the first line's.
+	bodies[0].Mentions = append(bodies[0].Mentions, rest...)
 	// Every line is checked before any is posted, so that a message is
 	// posted whole or refused; it counts once against the member's rate,
 	// as the one request it is, whatever lines it has.
@@ -518,13 +527,14 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 	}
 	var posted []message.PublicMsg
 	var err error
-	for _, line := range lines {
+	for i, line := range lines {
 		m := message.NewPublicMsg(line, s.user)
+		g.mu.Lock()
 		if !p.ReplyTo.IsZero() && len(posted) == 0 {
-			g.mu.Lock()
 			g.log.replyTo[keyOf(m)] = p.ReplyTo
-			g.mu.Unlock()
 		}
+		g.log.bodies[keyOf(m)] = bodies[i]
+		g.mu.Unlock()
 		posted = append(posted, m)
 		g.host.HandleMsg(m)
 	}
@@ -537,6 +547,17 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 	if flushErr := g.flush(ctx, s.user); err == nil {
 		err = flushErr
 	}
+	// A message the room dropped, such as a muted remote user's, which it
+	// sends nobody, has no record: what was kept for one goes.
+	g.mu.Lock()
+	g.syncLocked()
+	for _, m := range posted {
+		if _, ok := g.ids.Lookup(keyOf(m)); !ok {
+			delete(g.log.bodies, keyOf(m))
+			delete(g.log.replyTo, keyOf(m))
+		}
+	}
+	g.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -676,35 +697,58 @@ func (g *Gateway) checkRate(s *session) error {
 // throttled.
 const throttleNotice = time.Minute
 
-// withNames returns a body's text with each mention written as the
-// member's name, which is how SSH users see one another.
-func (g *Gateway) withNames(body apron.Body) string {
+// withNames returns the text of a body from a session's member as SSH
+// users read it (forSSHLocked), such as a command line's.
+func (g *Gateway) withNames(s *session, body apron.Body) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return writeMentions(body.Text, func(userID string) (string, bool) {
-		if user := g.users[userID]; user != nil && slices.Contains(body.Mentions, userID) {
+	text, _ := g.forSSHLocked(apron.Message{From: apron.User{Ext: g.exts[s.user]}, Body: body})
+	return text
+}
+
+// forSSHLocked returns a message's text as SSH users read it, with each
+// mention written as the member's name, and the users in body.mentions
+// that it refers to, read as ext:remote has a remote author's text read
+// (remote.Mentioned).
+func (g *Gateway) forSSHLocked(m apron.Message) (string, []string) {
+	var mentioned []string
+	text := writeMentions(m.Body.Text, func(token string) (string, bool) {
+		id, ok := remote.Mentioned(m, token)
+		if !ok {
+			return "", false
+		}
+		if !slices.Contains(mentioned, id) {
+			mentioned = append(mentioned, id)
+		}
+		if user := g.users[id]; user != nil {
 			return user.Name(), true
 		}
 		return "", false
 	})
+	return text, mentioned
 }
 
-// idRE matches a run of an ID's characters (Appendix A.3), which a
-// mention is matched as, whole: @u1 is not the start of @u10, nor of
-// @u1@u1.
-var idRE = regexp.MustCompile(`[A-Za-z0-9_.+@:-]+`)
+// mentionRE matches a mention (Appendix A.3): @, not after a letter or a
+// digit, and the ID, the longest run of an ID's characters that starts and
+// ends with a letter, a digit, or _, so @u1 is not the start of @u10, nor
+// of @u1@u1, and foo@u1 has none.
+var mentionRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9])@([A-Za-z0-9_](?:[A-Za-z0-9_.+@:-]*[A-Za-z0-9_])?)`)
 
-// writeMentions writes each mention in text, @ and a whole user_id, as the
-// name that name gives it, and leaves the others as they are.
-func writeMentions(text string, name func(userID string) (string, bool)) string {
-	return idRE.ReplaceAllStringFunc(text, func(token string) string {
-		if userID, ok := strings.CutPrefix(token, "@"); ok {
-			if n, ok := name(userID); ok {
-				return n
-			}
+// writeMentions writes each mention in text, @ and its ID, as the name that
+// name gives the ID, and leaves the others as they are.
+func writeMentions(text string, name func(id string) (string, bool)) string {
+	var b strings.Builder
+	last := 0
+	for _, match := range mentionRE.FindAllStringSubmatchIndex(text, -1) {
+		at, end := match[2]-1, match[3]
+		if n, ok := name(text[at+1 : end]); ok {
+			b.WriteString(text[last:at])
+			b.WriteString(n)
+			last = end
 		}
-		return token
-	})
+	}
+	b.WriteString(text[last:])
+	return b.String()
 }
 
 // barrier is a message that marks a place in a member's queue.

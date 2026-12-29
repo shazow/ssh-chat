@@ -1302,18 +1302,123 @@ func TestUserIDs(t *testing.T) {
 }
 
 // A mention is rewritten as the member's name only where it is the whole
-// user_id: @u1 is not the start of @u10 (Appendix A.3).
+// user_id: @u1 is not the start of @u10, and an ID ends with a letter, a
+// digit, or _ (Appendix A.3).
 func TestWriteMentions(t *testing.T) {
 	for _, c := range []struct{ text, want string }{
 		{"@u10 hi", "@u10 hi"},
 		{"@u1 hi", "alice hi"},
-		{"@u1, @u1x @u1.", "alice, @u1x @u1."},
+		{"@u1, @u1x @u1.", "alice, @u1x alice."},
 		{"hi @u1", "hi alice"},
+		{"(@u1) @u1: @@u1", "(alice) alice: @alice"},
 		{"@u1@u1", "@u1@u1"},
+		{"foo@u1 @u1_", "foo@u1 @u1_"},
 	} {
 		got := writeMentions(c.text, func(id string) (string, bool) { return "alice", id == "u1" })
 		if got != c.want {
 			t.Errorf("%q: %q, want %q", c.text, got, c.want)
+		}
+	}
+}
+
+// A message's record keeps its text as written, with the users it
+// mentions in body.mentions, while SSH users read each mention as the
+// member's name: a remote author's as written on its server (ext:remote),
+// and an SSH user's mention of a member is @ and the member's name.
+func TestMentions(t *testing.T) {
+	c := newChat(t)
+	alice := c.ssh("alice")
+	ada, adaUser := c.signIn("ada")
+	gina, ginaUser := c.signIn("gina")
+	aliceID := c.userID("alice")
+	record := func(want string) apron.Body {
+		t.Helper()
+		return expect(t, gina, said(want)).Body
+	}
+	check := func(got apron.Body, text string, mentions ...string) {
+		t.Helper()
+		if got.Text != text || !slices.Equal(got.Mentions, mentions) {
+			t.Errorf("body %+v, want %q mentioning %q", got, text, mentions)
+		}
+	}
+
+	// An Apron client's mention.
+	call[apron.MessageResult](t, ada, "message", apron.MessageParams{Body: apron.Body{Text: "@" + aliceID + " pong", Mentions: []string{aliceID}}})
+	alice.expect("ada: alice pong")
+	check(record("pong"), "@"+aliceID+" pong", aliceID)
+
+	// Each line's record mentions those it shows; the first, those none
+	// shows.
+	call[apron.MessageResult](t, ada, "message", apron.MessageParams{Body: apron.Body{Text: "first\n@" + aliceID + " second", Mentions: []string{aliceID, ginaUser.UserID}}})
+	alice.expect("ada: alice second")
+	check(record("first"), "first", ginaUser.UserID)
+	check(record("second"), "@"+aliceID+" second", aliceID)
+
+	// A remote author's text reads as its server wrote it: @x is its user,
+	// and @y@h this server's y, where mentions lists y.
+	link := aprontest.Connect(t, c.gateway.Server())
+	if _, err := link.Auth(within(t), apron.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	as := func(user, text string, mentions ...string) {
+		t.Helper()
+		call[apron.MessageResult](t, link, "message", map[string]any{
+			"room_id": DefaultRoom, "body": map[string]any{"text": text, "mentions": mentions},
+			"ext": map[string]any{"remote": map[string]string{"user_id": user}},
+		})
+	}
+	as("carol", "here")
+	alice.expect("carol@mirror.example: here")
+	text := "@" + aliceID + "@chat.example and @carol, hi"
+	as("bob", text, aliceID, "carol@mirror.example")
+	alice.expect("bob@mirror.example: alice and carol@mirror.example, hi")
+	check(record(", hi"), text, aliceID, "carol@mirror.example")
+
+	// An SSH user's.
+	alice.say("@bob@mirror.example and @ada: hello")
+	check(record("hello"), "@bob@mirror.example and @ada: hello", "bob@mirror.example", adaUser.UserID)
+
+	// History has the same.
+	found := 0
+	for _, m := range call[apron.HistoryResult](t, gina, "history", apron.HistoryParams{RoomID: DefaultRoom}).Messages {
+		switch {
+		case strings.HasSuffix(m.Body.Text, "pong"):
+			check(m.Body, "@"+aliceID+" pong", aliceID)
+		case strings.HasSuffix(m.Body.Text, "hello"):
+			check(m.Body, "@bob@mirror.example and @ada: hello", "bob@mirror.example", adaUser.UserID)
+		default:
+			continue
+		}
+		found++
+	}
+	if found != 2 {
+		t.Errorf("history has %d of the 2 messages", found)
+	}
+}
+
+// What the gateway keeps for a message's record goes with a message the
+// room drops, as a muted remote user's, which it sends nobody.
+func TestDroppedMessageKeepsNothing(t *testing.T) {
+	c := newChat(t)
+	op := c.sshOp("op")
+	link := aprontest.Connect(t, c.gateway.Server())
+	if _, err := link.Auth(within(t), apron.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	say := func(text string) {
+		t.Helper()
+		call[apron.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": text}, "ext": map[string]any{"remote": map[string]string{"user_id": "bob"}}})
+	}
+	say("hello")
+	op.expect("bob@mirror.example: hello")
+	op.say("/mute bob@mirror.example")
+	op.expect("Muted: bob@mirror.example")
+	say("quiet")
+	c.gateway.mu.Lock()
+	defer c.gateway.mu.Unlock()
+	for key := range c.gateway.log.bodies {
+		if key.body == "quiet" {
+			t.Errorf("the gateway keeps %+v for a message the room dropped", key)
 		}
 	}
 }

@@ -41,6 +41,11 @@ type logState struct {
 	// ssh-chat has no place for, by message key, while they are in the
 	// buffer.
 	replyTo map[msgKey]apron.MessageRef
+	// bodies hold what messages are as records, where ssh-chat's body is
+	// not all of it, by message key, while they are in the buffer: the
+	// text of a message from an Apron client as written, which SSH users
+	// read with names for mentions, and the users a message mentions.
+	bodies map[msgKey]apron.Body
 	// known are the members as last seen, as current user objects: what
 	// every client has been told of them. departed are those who have left
 	// since, latest last, whose leave may not be announced yet.
@@ -56,6 +61,7 @@ type logState struct {
 func (l *logState) init() {
 	l.memberships = make(map[apron.LogID]*apron.Membership)
 	l.replyTo = make(map[msgKey]apron.MessageRef)
+	l.bodies = make(map[msgKey]apron.Body)
 	l.known = make(map[*message.User]apron.User)
 }
 
@@ -123,6 +129,9 @@ func (g *Gateway) syncLocked() {
 		if a, ok := m.(*message.AnnounceMsg); ok && !seen {
 			g.classifyLocked(id, a.Body(), members)
 		}
+		if !seen {
+			g.noteMentionsLocked(m)
+		}
 	}
 	// Whether the log loses memberships: a join or leave left the buffer,
 	// or one of the gateway's membership records fell below its oldest.
@@ -170,6 +179,11 @@ func (g *Gateway) syncLocked() {
 		// never enters it, been delivered.
 		if id, ok := g.ids.Lookup(key); ok && !present[id] {
 			delete(g.log.replyTo, key)
+		}
+	}
+	for key := range g.log.bodies {
+		if id, ok := g.ids.Lookup(key); ok && !present[id] {
+			delete(g.log.bodies, key)
 		}
 	}
 	g.log.entries, g.log.present = entries, present
@@ -244,6 +258,39 @@ func (g *Gateway) classifyLocked(id apron.LogID, text string, members []*chat.Me
 	}}}
 }
 
+// noteMentionsLocked keeps the users that a message from an SSH user
+// mentions as SSH users write them, @ and the member's name, such as
+// @alice, or @Dora@b.example for a linked server's user, for its record's
+// body.mentions. ssh-chat has no mentions of its own; its text stays as
+// written. A message from an Apron client has its own.
+func (g *Gateway) noteMentionsLocked(m message.Message) {
+	key := keyOf(m)
+	if _, ok := g.log.bodies[key]; ok {
+		return
+	}
+	var text string
+	switch m := m.(type) {
+	case message.PublicMsg:
+		text = m.Body()
+	case *message.EmoteMsg:
+		text = m.Body()
+	default:
+		return
+	}
+	var mentioned []string
+	writeMentions(text, func(name string) (string, bool) {
+		if member, ok := g.host.MemberByID(name); ok {
+			if id := g.userIDLocked(member.User); !slices.Contains(mentioned, id) {
+				mentioned = append(mentioned, id)
+			}
+		}
+		return "", false
+	})
+	if len(mentioned) > 0 {
+		g.log.bodies[key] = apron.Body{Text: text, Mentions: mentioned}
+	}
+}
+
 // recordLocked returns the record of a message in the log.
 func (g *Gateway) recordLocked(m message.Message, id apron.LogID) (apron.Record, bool) {
 	snapshot := func(from apron.User, body apron.Body, ext apron.Ext) (apron.Record, bool) {
@@ -257,9 +304,13 @@ func (g *Gateway) recordLocked(m message.Message, id apron.LogID) (apron.Record,
 	}
 	switch m := m.(type) {
 	case message.PublicMsg:
-		return snapshot(g.recordedLocked(m.From()), apron.Body{Text: m.Body()}, nil)
+		body, ok := g.log.bodies[keyOf(m)]
+		if !ok {
+			body = apron.Body{Text: m.Body()}
+		}
+		return snapshot(g.recordedLocked(m.From()), body, nil)
 	case *message.EmoteMsg:
-		return snapshot(g.recordedLocked(m.From()), apron.Body{Text: "_" + m.Body() + "_", Format: apron.Markdown},
+		return snapshot(g.recordedLocked(m.From()), apron.Body{Text: "_" + m.Body() + "_", Format: apron.Markdown, Mentions: g.log.bodies[keyOf(m)].Mentions},
 			apron.Ext{}.With("ssh-chat", map[string]any{"emote": true}))
 	case *message.AnnounceMsg:
 		if membership := g.log.memberships[id]; membership != nil {

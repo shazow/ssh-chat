@@ -77,7 +77,7 @@ func (g *Gateway) isOp(_ context.Context, c *server.Conn, _ string) bool {
 // call's Data.
 func (g *Gateway) before(_ context.Context, call *commands.Call) error {
 	s, _ := call.Conn.Data().(*session)
-	text := strings.TrimSpace(g.withNames(call.Params.Body))
+	text := strings.TrimSpace(g.withNames(s, call.Params.Body))
 	if strings.ContainsAny(text, "\r\n") {
 		return apron.InvalidParams("A command is one line")
 	}
