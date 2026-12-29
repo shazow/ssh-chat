@@ -195,10 +195,10 @@ func (g *Gateway) syncLocked() {
 	}
 	g.log.known = known
 	// A user_id is kept while its user is in the room or the log. A local
-	// one that goes is never given again, so the server forgets the
-	// requests it kept of it for deduplication (§1.2); a linked server's
-	// user's is its own, given again to the user that comes back, which
-	// keeps it.
+	// one that goes is given again only to the same key's user, so the
+	// server forgets the requests it kept of it for deduplication (§1.2);
+	// one that a user who came back holds, as a linked server's user's or
+	// a key's, is kept.
 	for user, id := range g.userIDs {
 		if !referenced[user] {
 			delete(g.userIDs, user)

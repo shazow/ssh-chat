@@ -3,13 +3,16 @@ package apron
 import (
 	"cmp"
 	"context"
-	"fmt"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base32"
 	"slices"
 	"strings"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/shazow/ssh-chat/chat/message"
 )
@@ -17,15 +20,55 @@ import (
 // Users.
 
 // userIDLocked returns a member's user_id, giving one to a user the gateway
-// has not seen before: the next of the gateway's own, never given before.
+// has not seen before. Mirrors keep a user_id as one person's for good, so
+// one is never given to someone else, after a restart too: an SSH user
+// with a public key gets the key's (keyID), and anyone else a random one.
+// A second connection with a key that a member in the room holds gets a
+// random one too, so that two members never share a user_id.
 func (g *Gateway) userIDLocked(user *message.User) string {
 	if id, ok := g.userIDs[user]; ok {
 		return id
 	}
-	g.nextID++
-	id := fmt.Sprintf("u%d", g.nextID)
+	id := keyID(user)
+	if id == "" || g.inRoom(g.users[id]) {
+		id = randomID()
+	}
 	g.userIDs[user], g.users[id] = id, user
 	return id
+}
+
+// inRoom reports whether user is a member of the room.
+func (g *Gateway) inRoom(user *message.User) bool {
+	if user == nil {
+		return false
+	}
+	_, ok := g.host.Member(user)
+	return ok
+}
+
+// idEncoding writes the part of a user_id after its u: lowercase base32,
+// which Appendix A.3 lets a mention hold.
+var idEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
+
+// keyID returns the user_id of an SSH user with a public key: u and 80 bits
+// of the SHA-256 of the key, the hash its fingerprint shows, such as
+// uw6oajmx6fzoth7gf; the same on every connection and every run. It
+// returns "" for a user without a key.
+func keyID(user *message.User) string {
+	k, ok := user.Identifier.(interface{ PublicKey() ssh.PublicKey })
+	if !ok || k.PublicKey() == nil {
+		return ""
+	}
+	sum := sha256.Sum256(k.PublicKey().Marshal())
+	return "u" + idEncoding.EncodeToString(sum[:10])
+}
+
+// randomID returns a user_id of 80 random bits, in keyID's form, which
+// never repeats.
+func randomID() string {
+	b := make([]byte, 10)
+	rand.Read(b)
+	return "u" + idEncoding.EncodeToString(b)
 }
 
 // userByIDLocked returns the user with a user_id, or nil.

@@ -17,8 +17,10 @@
 //     with a membership record of everyone in the room once the buffer
 //     has dropped the joins.
 //   - A member is a user, with a user_id that stays the same across renames
-//     for as long as the member is around; the name is the member's name,
-//     ops have role "op", and away members have status "away".
+//     for as long as the member is around, and for good for an SSH user
+//     with a public key, whose user_id is the key's; the name is the
+//     member's name, ops have role "op", and away members have status
+//     "away".
 //   - Public messages and emotes are logged messages, with message_ids
 //     derived from their times as the gateway first sees them.
 //   - Joins and leaves are memberships; other announcements are logged
@@ -153,7 +155,6 @@ type Gateway struct {
 	// members are the users of the Apron connections that have joined the
 	// room, with their connections.
 	members map[*message.User]*server.Conn
-	nextID  int
 	guests  int
 	log     logState
 }

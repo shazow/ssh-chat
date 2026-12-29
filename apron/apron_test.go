@@ -3,12 +3,15 @@ package apron
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1204,6 +1207,97 @@ func TestMessagePostedWholeOrRefused(t *testing.T) {
 	}
 	if strings.Join(texts, ",") != "one,two,three,four,five" {
 		t.Fatalf("ada's messages in history: %q", texts)
+	}
+}
+
+// userID returns the user_id the gateway gives the member named name.
+func (c *testChat) userID(name string) string {
+	c.t.Helper()
+	user, ok := c.host.GetUser(name)
+	if !ok {
+		c.t.Fatalf("no member named %s", name)
+	}
+	c.gateway.mu.Lock()
+	defer c.gateway.mu.Unlock()
+	return c.gateway.userIDLocked(user)
+}
+
+// newKey returns a new SSH key.
+func newKey(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// A user_id is never given to another person, after a restart too, which
+// mirrors would take for the same person: an SSH user with a key has the
+// key's, on every connection and every run, and anyone else a random one.
+func TestUserIDs(t *testing.T) {
+	aliceKey, bobKey := newKey(t), newKey(t)
+	form := regexp.MustCompile(`^u[a-z2-7]{16}$`)
+	seen := map[string]string{}
+	// give records the user_id of a member, which must be new but for the
+	// same key's.
+	give := func(who, id string) {
+		t.Helper()
+		if !form.MatchString(id) {
+			t.Errorf("%s has user_id %q", who, id)
+		}
+		if other, ok := seen[id]; ok && other != who {
+			t.Errorf("%s has %s's user_id %s", who, other, id)
+		}
+		seen[id] = who
+	}
+
+	c := newChat(t)
+	alice := c.sshWith("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
+	aliceID := c.userID("alice")
+	if sum := sha256.Sum256(aliceKey.PublicKey().Marshal()); aliceID != "u"+idEncoding.EncodeToString(sum[:10]) {
+		t.Errorf("alice's user_id %s is not her key's", aliceID)
+	}
+	give("alice", aliceID)
+	c.sshWith("bob", sshd.NewClientConfigWithKey("bob", bobKey))
+	give("bob", c.userID("bob"))
+	c.ssh("gina")
+	give("gina", c.userID("gina"))
+	_, ada := c.signIn("ada")
+	give("ada", ada.UserID)
+	// A second connection with alice's key, while she is in the room, is
+	// another member, with a user_id of its own.
+	c.sshWith("twin", sshd.NewClientConfigWithKey("twin", aliceKey))
+	give("twin", c.userID("twin"))
+
+	// alice comes back after she left, while her messages are still in the
+	// log, as the same user.
+	watcher := c.ssh("watcher")
+	alice.say("hello")
+	watcher.expect("alice: hello")
+	alice.say("/exit")
+	watcher.expect("alice left")
+	c.sshWith("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
+	if id := c.userID("alice"); id != aliceID {
+		t.Errorf("alice came back as %s, was %s", id, aliceID)
+	}
+
+	// After a restart, the same keys give the same user_ids, and nobody
+	// else gets one given before.
+	c = newChat(t)
+	c.ssh("gina")
+	give("gina again", c.userID("gina"))
+	_, ada = c.signIn("ada")
+	give("ada again", ada.UserID)
+	c.sshWith("bob", sshd.NewClientConfigWithKey("bob", bobKey))
+	give("bob", c.userID("bob"))
+	c.sshWith("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
+	if id := c.userID("alice"); id != aliceID {
+		t.Errorf("alice is %s after a restart, was %s", id, aliceID)
 	}
 }
 
