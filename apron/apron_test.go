@@ -427,7 +427,7 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 
 	// The room lists everyone, SSH users too, with their roles and status.
 	list := call[apron.RoomListResult](t, ada, "room_list", apron.RoomListParams{Filter: apron.RoomsJoined, Members: true})
-	if len(list.Joined) != 1 || list.Joined[0].RoomID != DefaultRoom || list.Joined[0].LatestLogID == 0 || list.Joined[0].HistoryLogID.Or(0) == 0 {
+	if len(list.Joined) != 1 || list.Joined[0].RoomID != DefaultRoom || list.Joined[0].Title != DefaultRoom || list.Joined[0].LatestLogID == 0 || list.Joined[0].HistoryLogID.Or(0) == 0 {
 		t.Fatalf("room_list: %+v", list)
 	}
 	users := map[string]apron.CurrentUser{}

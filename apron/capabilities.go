@@ -137,7 +137,7 @@ func (g *Gateway) membersLocked() []apron.CurrentUser {
 // Rooms (§4.2): the one room, whose members are everyone connected.
 
 func (g *Gateway) roomLocked() apron.Room {
-	room := apron.Room{RoomID: g.room, LogID: g.roomLogID, Description: g.topic}
+	room := apron.Room{RoomID: g.room, LogID: g.roomLogID, Title: g.room, Description: g.topic}
 	if len(g.links) > 0 {
 		room.Ext = apron.Ext{}.With(remote.Key, remote.Ext{Links: g.links})
 	}
