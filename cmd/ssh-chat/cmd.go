@@ -12,7 +12,7 @@ import (
 
 	"github.com/alexcesaro/log"
 	"github.com/alexcesaro/log/golog"
-	"github.com/apron-chat/apron-server-go/apron/remote"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	flags "github.com/jessevdk/go-flags"
 	"golang.org/x/crypto/ssh"
 
