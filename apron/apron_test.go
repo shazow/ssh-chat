@@ -19,9 +19,9 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
 	"github.com/apron-chat/apron-server-go/apron/bot"
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
-	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/coder/websocket"
 	"github.com/shazow/rateio"
 	"golang.org/x/crypto/ssh"
@@ -981,9 +981,9 @@ func TestAnyOrigin(t *testing.T) {
 }
 
 // commandList returns the commands ext:command_list lists, and their names.
-func commandList(t *testing.T, c *aprontest.Client) ([]commands.Entry, []string) {
+func commandList(t *testing.T, c *aprontest.Client) ([]commandlist.Command, []string) {
 	t.Helper()
-	list := call[commands.ListResult](t, c, "ext:command_list", nil).Commands
+	list := call[commandlist.Result](t, c, "ext:command_list", nil).Commands
 	var names []string
 	for _, e := range list {
 		names = append(names, e.Name)
@@ -1132,7 +1132,7 @@ func TestRateLimited(t *testing.T) {
 	if !errors.Is(err, apron.ErrRetryAfter) {
 		t.Fatalf("over the limit: %v, want retry_after", err)
 	}
-	if delay, _, _ := apron.RetryDelay(err); delay != 3*time.Second {
+	if delay, _ := apron.RetryDelay(err); delay != 3*time.Second {
 		t.Errorf("retry_after: %s (%v), want 3s", delay, err)
 	}
 }

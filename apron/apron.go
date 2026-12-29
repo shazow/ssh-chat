@@ -58,9 +58,9 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
-	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/shazow/rateio"
 	"golang.org/x/crypto/ssh"
 
@@ -209,7 +209,7 @@ func New(config Config) *Gateway {
 		Browser: server.BrowserLink(apron.LinkPage),
 		Links:   config.Links,
 	})
-	g.server.Handle(commands.ListMethod, router.ListHandler())
+	g.server.Handle(commandlist.Method, router.ListHandler())
 	g.stop = make(chan struct{})
 	g.mu.Lock()
 	g.syncLocked()
