@@ -1098,6 +1098,29 @@ func TestBot(t *testing.T) {
 	alice.expect("echo left")
 }
 
+// Control characters, which SSH users' terminals would act on, are refused
+// in messages and commands.
+func TestControlCharactersRefused(t *testing.T) {
+	c := newChat(t)
+	alice := c.ssh("alice")
+	ada, _ := c.signIn("ada")
+	alice.expect("ada joined")
+	for _, text := range []string{"\x1b[2Jcleared", "fake\ralice: hi", "bell\a", "two\nlines\x1b]0;title\a"} {
+		if _, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: text}}); !errors.Is(err, apron.ErrInvalidParams) {
+			t.Errorf("message %q: %v", text, err)
+		}
+	}
+	for _, line := range []string{"/me \x1b[31mred", "/away \a", "/topic \x1b]0;title\a", "/msg alice \x1b[2J"} {
+		if _, err := ada.Command(within(t), "", line); !errors.Is(err, apron.ErrInvalidParams) {
+			t.Errorf("command %q: %v", line, err)
+		}
+	}
+	post(t, ada, "plain")
+	if line := alice.expect("ada"); !strings.Contains(line, "ada: plain") {
+		t.Fatalf("alice saw %q", line)
+	}
+}
+
 // TestRateLimited checks that a member over ssh-chat's input limit is
 // told to retry after the limiter's window, in seconds.
 func TestRateLimited(t *testing.T) {
