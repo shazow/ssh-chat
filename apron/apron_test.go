@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apron-chat/apron-server-go/apron"
+	protocol "github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
@@ -156,10 +156,10 @@ func (u *sshUser) expect(want string) string {
 	}
 }
 
-func guest(name string) apron.AuthParams { return apron.AuthParams{Scheme: "guest", Name: name} }
+func guest(name string) protocol.AuthParams { return protocol.AuthParams{Scheme: "guest", Name: name} }
 
 // signIn connects an Apron client as a guest.
-func (c *testChat) signIn(name string) (*aprontest.Client, apron.User) {
+func (c *testChat) signIn(name string) (*aprontest.Client, protocol.User) {
 	c.t.Helper()
 	client, you := aprontest.SignIn(c.t, c.gateway.server, guest(name))
 	return client, you.User
@@ -177,7 +177,7 @@ func call[T any](t *testing.T, c *aprontest.Client, method string, params any) T
 
 // expect waits for a notification that match accepts, or any if match is
 // nil. Frames before it are kept for later.
-func expect[T apron.Notification](t *testing.T, c *aprontest.Client, match func(T) bool) T {
+func expect[T protocol.Notification](t *testing.T, c *aprontest.Client, match func(T) bool) T {
 	t.Helper()
 	n, err := aprontest.Expect(within(t), c, match)
 	if err != nil {
@@ -187,14 +187,14 @@ func expect[T apron.Notification](t *testing.T, c *aprontest.Client, match func(
 }
 
 // said matches a message whose text contains want.
-func said(want string) func(apron.Message) bool {
-	return func(m apron.Message) bool { return strings.Contains(m.Body.Text, want) }
+func said(want string) func(protocol.Message) bool {
+	return func(m protocol.Message) bool { return strings.Contains(m.Body.Text, want) }
 }
 
 // post posts a message, failing on an error reply.
-func post(t *testing.T, c *aprontest.Client, text string) apron.MessageResult {
+func post(t *testing.T, c *aprontest.Client, text string) protocol.MessageResult {
 	t.Helper()
-	result, err := c.Post(within(t), apron.MessageParams{Body: apron.Body{Text: text}})
+	result, err := c.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: text}})
 	if err != nil {
 		t.Fatalf("message %q: %v", text, err)
 	}
@@ -204,15 +204,15 @@ func post(t *testing.T, c *aprontest.Client, text string) apron.MessageResult {
 // run runs a command line, failing on an error reply.
 func run(t *testing.T, c *aprontest.Client, line string) {
 	t.Helper()
-	call[apron.CommandResult](t, c, "command", apron.CommandParams{Body: apron.Body{Text: line}})
+	call[protocol.CommandResult](t, c, "command", protocol.CommandParams{Body: protocol.Body{Text: line}})
 }
 
 // member waits for a membership of the user named name, and returns the
 // user.
-func member(t *testing.T, c *aprontest.Client, name string, joined bool) apron.User {
+func member(t *testing.T, c *aprontest.Client, name string, joined bool) protocol.User {
 	t.Helper()
-	var user apron.User
-	expect(t, c, func(u apron.RoomUpdate) bool {
+	var user protocol.User
+	expect(t, c, func(u protocol.RoomUpdate) bool {
 		for _, m := range u.Memberships {
 			for _, e := range m.Members {
 				if e.User.Name == name && e.Joined == joined {
@@ -231,7 +231,7 @@ func member(t *testing.T, c *aprontest.Client, name string, joined bool) apron.U
 func roles(t *testing.T, c *aprontest.Client, role, userID string) []string {
 	t.Helper()
 	var got []string
-	expect(t, c, func(u apron.UserUpdate) bool {
+	expect(t, c, func(u protocol.UserUpdate) bool {
 		user := u.New
 		if role == "you" {
 			user = u.You
@@ -247,11 +247,13 @@ func TestChatBothWays(t *testing.T) {
 	alice := c.ssh("alice")
 
 	ada, you := c.signIn("ada")
-	if you.Name != "ada" || you.Status != apron.StatusOnline {
+	if you.Name != "ada" || you.Status != protocol.StatusOnline {
 		t.Fatalf("auth: %+v", you)
 	}
 	// The others in the room follow the result.
-	expect(t, ada, func(u apron.UserUpdate) bool { return u.New.Name == "alice" && u.New.Status == apron.StatusOnline })
+	expect(t, ada, func(u protocol.UserUpdate) bool {
+		return u.New.Name == "alice" && u.New.Status == protocol.StatusOnline
+	})
 	alice.expect("ada joined")
 	// A join is a membership, not a message.
 	member(t, ada, "ada", true)
@@ -304,7 +306,7 @@ func TestCommandsAndPrivateMessages(t *testing.T) {
 
 	// Too much input is refused, as over SSH.
 	long := strings.Repeat("x", maxInputLength+1)
-	if _, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: long}}); !errors.Is(err, apron.ErrTooLarge) {
+	if _, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: long}}); !errors.Is(err, protocol.ErrTooLarge) {
 		t.Fatalf("long line: %v", err)
 	}
 
@@ -313,20 +315,20 @@ func TestCommandsAndPrivateMessages(t *testing.T) {
 	expect(t, ada, said("Err:"))
 
 	// me renames through ssh-chat, which normalizes the name.
-	me, err := ada.Me(within(t), apron.MeParams{Name: apron.To("Ada L")})
-	if err != nil || me.Name != "AdaL" || me.UserID != you.UserID || me.Status != apron.StatusOnline {
+	me, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("Ada L")})
+	if err != nil || me.Name != "AdaL" || me.UserID != you.UserID || me.Status != protocol.StatusOnline {
 		t.Fatalf("me: %+v %v", me, err)
 	}
 	alice.expect("ada is now known as AdaL")
 
 	// /nick sent as a command updates the connection's identity too.
 	run(t, ada, "/nick ada2")
-	expect(t, ada, func(u apron.UserUpdate) bool { return u.You.Name == "ada2" })
+	expect(t, ada, func(u protocol.UserUpdate) bool { return u.You.Name == "ada2" })
 
 	// Mentions are written as names for SSH users.
 	alice.say("ping")
 	aliceID := expect(t, ada, said("ping")).From.UserID
-	call[apron.MessageResult](t, ada, "message", apron.MessageParams{Body: apron.Body{Text: "@" + aliceID + " pong", Mentions: []string{aliceID}}})
+	call[protocol.MessageResult](t, ada, "message", protocol.MessageParams{Body: protocol.Body{Text: "@" + aliceID + " pong", Mentions: []string{aliceID}}})
 	alice.expect("ada2: alice pong")
 }
 
@@ -352,10 +354,10 @@ func TestOpsAndPolicy(t *testing.T) {
 	op.say("/kick ada")
 	op.expect("ada was kicked by op")
 	f, err := ada.Expect(within(t), func(f aprontest.Frame) bool { return f.Error != nil && f.ID == "" && f.Method == "" })
-	if err != nil || !errors.Is(f.Error, apron.ErrDenied) {
+	if err != nil || !errors.Is(f.Error, protocol.ErrDenied) {
 		t.Fatalf("no error frame before the kick closed the connection: %v %v", f.Error, err)
 	}
-	if _, err := ada.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, apron.ErrClosed) {
+	if _, err := ada.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, protocol.ErrClosed) {
 		t.Fatalf("the connection stayed open after the kick: %v", err)
 	}
 
@@ -366,7 +368,7 @@ func TestOpsAndPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer banned.Close()
-	if _, err := banned.Auth(within(t), guest("ada")); !errors.Is(err, apron.ErrDenied) {
+	if _, err := banned.Auth(within(t), guest("ada")); !errors.Is(err, protocol.ErrDenied) {
 		t.Fatalf("banned client signed in: %v", err)
 	}
 }
@@ -374,7 +376,7 @@ func TestOpsAndPolicy(t *testing.T) {
 func TestAllowlistKeepsApronOut(t *testing.T) {
 	c := newChat(t)
 	c.auth.SetAllowlistMode(true)
-	if _, err := aprontest.Connect(t, c.gateway.server).Auth(within(t), guest("ada")); !errors.Is(err, apron.ErrDenied) {
+	if _, err := aprontest.Connect(t, c.gateway.server).Auth(within(t), guest("ada")); !errors.Is(err, protocol.ErrDenied) {
 		t.Fatalf("allowlist: %v", err)
 	}
 }
@@ -385,21 +387,21 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	op.say("said before anyone used Apron")
 
 	ada, _ := c.signIn("ada")
-	all := call[apron.RoomListResult](t, ada, "room_list", apron.RoomListParams{})
-	if !slices.ContainsFunc(append(all.Joined, all.NotJoined...), func(r apron.RoomView) bool { return r.RoomID == DefaultRoom }) {
+	all := call[protocol.RoomListResult](t, ada, "room_list", protocol.RoomListParams{})
+	if !slices.ContainsFunc(append(all.Joined, all.NotJoined...), func(r protocol.RoomView) bool { return r.RoomID == DefaultRoom }) {
 		t.Fatalf("room_list without the room: %+v", all)
 	}
 
 	// The room lists everyone, SSH users too, with their roles and status.
-	list := call[apron.RoomListResult](t, ada, "room_list", apron.RoomListParams{Filter: apron.RoomsJoined, Members: true})
+	list := call[protocol.RoomListResult](t, ada, "room_list", protocol.RoomListParams{Filter: protocol.RoomsJoined, Members: true})
 	if len(list.Joined) != 1 || list.Joined[0].RoomID != DefaultRoom || list.Joined[0].LatestLogID == 0 || list.Joined[0].HistoryLogID.Or(0) == 0 {
 		t.Fatalf("room_list: %+v", list)
 	}
-	users := map[string]apron.CurrentUser{}
+	users := map[string]protocol.CurrentUser{}
 	for _, u := range list.Users {
 		users[u.Name] = u
 	}
-	if users["op"].Status != apron.StatusOnline || !slices.Equal(users["op"].Roles, []string{"op"}) || users["ada"].UserID == "" {
+	if users["op"].Status != protocol.StatusOnline || !slices.Equal(users["op"].Roles, []string{"op"}) || users["ada"].UserID == "" {
 		t.Fatalf("users: %+v", users)
 	}
 	opID := users["op"].UserID
@@ -408,7 +410,7 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	// as live delivery.
 	op.say("said while ada is here")
 	live := expect(t, ada, said("said while ada is here"))
-	page := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{RoomID: DefaultRoom})
+	page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{RoomID: DefaultRoom})
 	var texts []string
 	for _, m := range page.Messages {
 		texts = append(texts, m.Body.Text)
@@ -422,58 +424,58 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 
 	// Away is a status, both ways. A change leaves out the name.
 	op.say("/away lunch")
-	expect(t, ada, func(u apron.UserUpdate) bool {
+	expect(t, ada, func(u protocol.UserUpdate) bool {
 		return u.New.UserID == opID && u.New.Status == statusAway && u.New.Name == "" && !slices.Contains(u.New.Cleared, "name")
 	})
-	you, err := ada.Me(within(t), apron.MeParams{Status: apron.To(statusAway)})
+	you, err := ada.Me(within(t), protocol.MeParams{Status: protocol.To(statusAway)})
 	// The result is complete, with roles: [].
 	if err != nil || you.Status != "away" || you.Name != "ada" || !slices.Contains(you.Cleared, "roles") {
 		t.Fatalf("me status: %+v %v", you, err)
 	}
 	op.expect("ada has gone away")
 	// A status the server does not offer is online.
-	if you, err := ada.Me(within(t), apron.MeParams{Status: apron.To(apron.StatusDND)}); err != nil || you.Status != apron.StatusOnline {
+	if you, err := ada.Me(within(t), protocol.MeParams{Status: protocol.To(protocol.StatusDND)}); err != nil || you.Status != protocol.StatusOnline {
 		t.Fatalf("an unoffered status was kept: %+v %v", you, err)
 	}
 	// Mutes change nothing, but are told back.
-	call[apron.OK](t, ada, "status", map[string]any{"mute": true})
-	if mute := expect[apron.StatusUpdate](t, ada, nil); mute.Mute != (apron.Mute{State: apron.Muted}) {
+	call[protocol.OK](t, ada, "status", map[string]any{"mute": true})
+	if mute := expect[protocol.StatusUpdate](t, ada, nil); mute.Mute != (protocol.Mute{State: protocol.Muted}) {
 		t.Fatalf("status: %+v", mute)
 	}
 
 	// room_leave of another user is /kick, for ops only.
 	c.ssh("bob")
-	kick := apron.RoomLeaveParams{RoomID: DefaultRoom, UserID: member(t, ada, "bob", true).UserID}
-	if _, err := ada.Call(within(t), "room_leave", kick); !errors.Is(err, apron.ErrDenied) {
+	kick := protocol.RoomLeaveParams{RoomID: DefaultRoom, UserID: member(t, ada, "bob", true).UserID}
+	if _, err := ada.Call(within(t), "room_leave", kick); !errors.Is(err, protocol.ErrDenied) {
 		t.Fatalf("a non-op removed someone: %v", err)
 	}
 	// Past the op's SSH rate limit.
 	opMember, _ := c.host.MemberByID("op")
 	c.host.HandleMsg(message.ParseInput("/op ada", opMember.User))
 	expect(t, ada, said("Made op"))
-	call[apron.OK](t, ada, "room_leave", kick)
+	call[protocol.OK](t, ada, "room_leave", kick)
 	op.expect("bob was kicked by ada")
 	member(t, ada, "bob", false)
 
 	// There is one room, which can't be changed or left.
 	for method, p := range map[string]any{
 		"room_set":   map[string]any{"title": "another"},
-		"room_leave": apron.RoomLeaveParams{RoomID: DefaultRoom},
+		"room_leave": protocol.RoomLeaveParams{RoomID: DefaultRoom},
 	} {
-		if _, err := ada.Call(within(t), method, p); !errors.Is(err, apron.ErrDenied) {
+		if _, err := ada.Call(within(t), method, p); !errors.Is(err, protocol.ErrDenied) {
 			t.Errorf("%s: %v", method, err)
 		}
 	}
-	if _, err := ada.Call(within(t), "room_set", map[string]any{"private": true}); !errors.Is(err, apron.ErrUnsupported) {
+	if _, err := ada.Call(within(t), "room_set", map[string]any{"private": true}); !errors.Is(err, protocol.ErrUnsupported) {
 		t.Errorf("private room_set: %v", err)
 	}
-	if _, err := ada.Call(within(t), "room_join", apron.RoomJoinParams{RoomID: "elsewhere"}); !errors.Is(err, apron.ErrInvalidParams) {
+	if _, err := ada.Call(within(t), "room_join", protocol.RoomJoinParams{RoomID: "elsewhere"}); !errors.Is(err, protocol.ErrInvalidParams) {
 		t.Errorf("room_join of another room: %v", err)
 	}
-	if _, err := ada.Call(within(t), "room_set", map[string]any{"room_id": "elsewhere", "title": "another"}); !errors.Is(err, apron.ErrInvalidParams) {
+	if _, err := ada.Call(within(t), "room_set", map[string]any{"room_id": "elsewhere", "title": "another"}); !errors.Is(err, protocol.ErrInvalidParams) {
 		t.Errorf("room_set of another room: %v", err)
 	}
-	call[apron.OK](t, ada, "room_join", apron.RoomJoinParams{RoomID: DefaultRoom})
+	call[protocol.OK](t, ada, "room_join", protocol.RoomJoinParams{RoomID: DefaultRoom})
 }
 
 // room_list's room_id overrides parent_room_id, and the room has no
@@ -481,13 +483,13 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 func TestRoomListRoomIDOverridesParent(t *testing.T) {
 	c := newChat(t)
 	ada, _ := c.signIn("ada")
-	if list := call[apron.RoomListResult](t, ada, "room_list", map[string]any{"room_id": DefaultRoom, "parent_room_id": "elsewhere"}); len(list.Joined) != 1 || list.Joined[0].RoomID != DefaultRoom {
+	if list := call[protocol.RoomListResult](t, ada, "room_list", map[string]any{"room_id": DefaultRoom, "parent_room_id": "elsewhere"}); len(list.Joined) != 1 || list.Joined[0].RoomID != DefaultRoom {
 		t.Fatalf("room_id with another parent: %+v", list)
 	}
-	if list := call[apron.RoomListResult](t, ada, "room_list", map[string]any{"parent_room_id": DefaultRoom}); len(list.Joined) != 0 {
+	if list := call[protocol.RoomListResult](t, ada, "room_list", map[string]any{"parent_room_id": DefaultRoom}); len(list.Joined) != 0 {
 		t.Fatalf("the room's threads: %+v", list)
 	}
-	if _, err := ada.Call(within(t), "room_list", map[string]any{"parent_room_id": "elsewhere"}); !errors.Is(err, apron.ErrInvalidParams) {
+	if _, err := ada.Call(within(t), "room_list", map[string]any{"parent_room_id": "elsewhere"}); !errors.Is(err, protocol.ErrInvalidParams) {
 		t.Fatalf("another parent: %v", err)
 	}
 }
@@ -501,11 +503,11 @@ func TestRoomListUsersOfTheRoomsListed(t *testing.T) {
 		{"filter": "not_joined", "members": true},
 		{"room_id": DefaultRoom, "filter": "not_joined", "members": true},
 	} {
-		if list := call[apron.RoomListResult](t, ada, "room_list", params); len(list.Joined) != 0 || len(list.NotJoined) != 0 || len(list.Users) != 0 {
+		if list := call[protocol.RoomListResult](t, ada, "room_list", params); len(list.Joined) != 0 || len(list.NotJoined) != 0 || len(list.Users) != 0 {
 			t.Fatalf("%v: %+v", params, list)
 		}
 	}
-	if list := call[apron.RoomListResult](t, ada, "room_list", map[string]any{"members": true}); len(list.Joined) != 1 || len(list.Users) != 1 {
+	if list := call[protocol.RoomListResult](t, ada, "room_list", map[string]any{"members": true}); len(list.Joined) != 1 || len(list.Users) != 1 {
 		t.Fatalf("the room with its members: %+v", list)
 	}
 }
@@ -515,18 +517,18 @@ func TestRoomListUsersOfTheRoomsListed(t *testing.T) {
 func TestTopicChangeUpdatesRoom(t *testing.T) {
 	c := newChat(t)
 	ada, _ := c.signIn("ada")
-	before := call[apron.RoomListResult](t, ada, "room_list", apron.RoomListParams{})
+	before := call[protocol.RoomListResult](t, ada, "room_list", protocol.RoomListParams{})
 	if len(before.Joined) != 1 {
 		t.Fatalf("room_list: %+v", before)
 	}
 	c.host.SetTopic("Deploys today")
 	// The gateway sees the change at its next sync.
 	post(t, ada, "hi")
-	room := expect(t, ada, func(u apron.RoomUpdate) bool { return len(u.Updated) == 1 }).Updated[0]
+	room := expect(t, ada, func(u protocol.RoomUpdate) bool { return len(u.Updated) == 1 }).Updated[0]
 	if room.Description != "Deploys today" || room.LogID <= before.Joined[0].LogID || room.HistoryLogID != before.Joined[0].HistoryLogID {
 		t.Fatalf("updated %+v, before %+v", room, before.Joined[0])
 	}
-	if after := call[apron.RoomListResult](t, ada, "room_list", apron.RoomListParams{}); after.Joined[0].Description != "Deploys today" || after.Joined[0].LogID != room.LogID {
+	if after := call[protocol.RoomListResult](t, ada, "room_list", protocol.RoomListParams{}); after.Joined[0].Description != "Deploys today" || after.Joined[0].LogID != room.LogID {
 		t.Fatalf("room_list after: %+v", after)
 	}
 }
@@ -560,7 +562,7 @@ func TestJoinsWhileNobodyIsConnectedOverApron(t *testing.T) {
 	c.ssh("alice")
 	c.watched("alice")
 	ada, _ := c.signIn("ada")
-	page := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{})
+	page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
 	var joined []string
 	for _, m := range page.Memberships {
 		for _, e := range m.Members {
@@ -578,8 +580,8 @@ func TestJoinsWhileNobodyIsConnectedOverApron(t *testing.T) {
 }
 
 // logIDs returns the sorted log_ids of a history result's records.
-func logIDs(page apron.HistoryResult) []apron.LogID {
-	var ids []apron.LogID
+func logIDs(page protocol.HistoryResult) []protocol.LogID {
+	var ids []protocol.LogID
 	for _, r := range page.Rooms {
 		ids = append(ids, r.LogID)
 	}
@@ -599,15 +601,15 @@ func logIDs(page apron.HistoryResult) []apron.LogID {
 func TestHistoryFollowsTheBuffer(t *testing.T) {
 	c := newChat(t)
 	ada, _ := c.signIn("ada")
-	lower := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{}).HistoryLogID
+	lower := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{}).HistoryLogID
 	for i := range 25 {
 		post(t, ada, fmt.Sprintf("line %d", i))
 	}
-	page := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{Limit: 5})
+	page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{Limit: 5})
 	if !page.More || len(logIDs(page)) != 5 {
 		t.Fatalf("a limited page: %+v", page)
 	}
-	full := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{})
+	full := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
 	newLower := full.HistoryLogID
 	if newLower <= lower || full.FirstLogID != newLower || len(full.Messages) != 20 {
 		t.Fatalf("the log follows ssh-chat's 20-message buffer: lower %s -> %s, first %s, %d messages", lower, newLower, full.FirstLogID, len(full.Messages))
@@ -618,10 +620,10 @@ func TestHistoryFollowsTheBuffer(t *testing.T) {
 	}
 
 	// Paging forward gives the same records as one page.
-	var paged []apron.LogID
-	p := apron.HistoryParams{After: apron.At(newLower), Limit: 3}
+	var paged []protocol.LogID
+	p := protocol.HistoryParams{After: protocol.At(newLower), Limit: 3}
 	for {
-		next := call[apron.HistoryResult](t, ada, "history", p)
+		next := call[protocol.HistoryResult](t, ada, "history", p)
 		ids := logIDs(next)
 		if len(ids) == 0 {
 			break
@@ -655,7 +657,7 @@ func TestHistoryKeepsMembersAsTheBufferDrops(t *testing.T) {
 	for i := range 25 {
 		post(t, ada, fmt.Sprintf("line %d", i))
 	}
-	full := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{})
+	full := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
 	lower := full.HistoryLogID
 	if len(full.Memberships) != 1 {
 		t.Fatalf("memberships after the joins left the buffer: %+v", full.Memberships)
@@ -677,7 +679,7 @@ func TestHistoryKeepsMembersAsTheBufferDrops(t *testing.T) {
 	// log's lower bound never moves back.
 	for i := range 25 {
 		post(t, ada, fmt.Sprintf("more %d", i))
-		page := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{})
+		page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
 		if page.HistoryLogID < lower {
 			t.Fatalf("history_log_id moved back: %s -> %s", lower, page.HistoryLogID)
 		}
@@ -696,7 +698,7 @@ func TestRenameKeepsMessageIDs(t *testing.T) {
 	live := expect(t, ada, said("before the rename"))
 	alice.say("/nick alicia")
 	expect(t, ada, said("alice is now known as alicia"))
-	page := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{})
+	page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
 	found := 0
 	for _, m := range page.Messages {
 		if strings.Contains(m.Body.Text, "before the rename") {
@@ -740,7 +742,7 @@ func TestUserUpdatesInOrder(t *testing.T) {
 	c := newChat(t)
 	c.ssh("bob")
 	ada, _ := c.signIn("ada")
-	bobID := expect(t, ada, func(u apron.UserUpdate) bool { return u.New.Name == "bob" }).New.UserID
+	bobID := expect(t, ada, func(u protocol.UserUpdate) bool { return u.New.Name == "bob" }).New.UserID
 	bob, _ := c.host.MemberByID("bob")
 
 	stop := make(chan struct{})
@@ -774,13 +776,13 @@ func TestUserUpdatesInOrder(t *testing.T) {
 	c.gateway.syncLocked()
 	c.gateway.mu.Unlock()
 
-	_, before, err := ada.CallFrames(within(t), "history", apron.HistoryParams{Limit: 1})
+	_, before, err := ada.CallFrames(within(t), "history", protocol.HistoryParams{Limit: 1})
 	if err != nil {
 		t.Fatalf("history: %v", err)
 	}
-	var statuses []apron.Status
+	var statuses []protocol.Status
 	for _, f := range before {
-		var u apron.UserUpdate
+		var u protocol.UserUpdate
 		if f.Method == "user" && f.Decode(&u) == nil && u.New.UserID == bobID && (u.New.Status != "" || slices.Contains(u.New.Cleared, "status")) {
 			statuses = append(statuses, u.New.Status)
 		}
@@ -791,7 +793,7 @@ func TestUserUpdatesInOrder(t *testing.T) {
 			t.Fatalf("bob's statuses out of order: %v", statuses)
 		}
 	}
-	if len(statuses) == 0 || statuses[len(statuses)-1] != apron.StatusOnline {
+	if len(statuses) == 0 || statuses[len(statuses)-1] != protocol.StatusOnline {
 		t.Fatalf("bob's statuses end wrong: %v", statuses)
 	}
 }
@@ -808,7 +810,7 @@ func TestSignInSeesChangesMadeDuringAuth(t *testing.T) {
 		c.gateway.mu.Unlock()
 	}
 	ada, _ := c.signIn("ada")
-	opUser := expect(t, ada, func(u apron.UserUpdate) bool { return u.New.Name == "op" }).New
+	opUser := expect(t, ada, func(u protocol.UserUpdate) bool { return u.New.Name == "op" }).New
 	if !slices.Equal(opUser.Roles, []string{"op"}) {
 		t.Fatalf("op as of the sign-in: %+v", opUser)
 	}
@@ -832,15 +834,15 @@ func TestMessageReachesOthersBeforeItsResult(t *testing.T) {
 	bob, bobUser := c.signIn("bob")
 	bobID.Store(bobUser.UserID)
 	time.AfterFunc(200*time.Millisecond, func() { close(release) })
-	if _, err := ada.Post(within(t), apron.MessageParams{RoomID: DefaultRoom, Body: apron.Body{Text: "held up"}}); err != nil {
+	if _, err := ada.Post(within(t), protocol.MessageParams{RoomID: DefaultRoom, Body: protocol.Body{Text: "held up"}}); err != nil {
 		t.Fatal(err)
 	}
-	_, before, err := bob.CallFrames(within(t), "me", apron.MeParams{})
+	_, before, err := bob.CallFrames(within(t), "me", protocol.MeParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(before, func(f aprontest.Frame) bool {
-		var m apron.Message
+		var m protocol.Message
 		return f.Method == "message" && f.Decode(&m) == nil && said("held up")(m)
 	}) {
 		t.Fatal("bob's reply came before the message whose result ada had")
@@ -881,7 +883,7 @@ func TestFallingBehindCloses(t *testing.T) {
 		c.host.HandleMsg(message.NewPublicMsg(fmt.Sprintf("line %d", i), alice.User))
 	}
 	c.gateway.mu.Unlock()
-	if _, err := ada.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, apron.ErrClosed) {
+	if _, err := ada.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, protocol.ErrClosed) {
 		t.Fatalf("the connection stayed open: %v", err)
 	}
 }
@@ -903,7 +905,7 @@ func TestMessagesArriveInLogOrder(t *testing.T) {
 	member.User.Send(message.NewPublicMsg("third", sender.User))
 	var got []string
 	for len(got) == 0 || got[len(got)-1] != "third" {
-		got = append(got, expect[apron.Message](t, bob, nil).Body.Text)
+		got = append(got, expect[protocol.Message](t, bob, nil).Body.Text)
 	}
 	if want := []string{"first", "second", "third"}; !slices.Equal(got, want) {
 		t.Fatalf("bob's messages: %q, want %q", got, want)
@@ -919,10 +921,10 @@ func TestFailedJoinLeavesTheConnectionOpen(t *testing.T) {
 	c.ssh("Guest1")
 
 	ada := aprontest.Connect(t, c.gateway.server)
-	if _, err := ada.Auth(within(t), guest("ada")); !errors.Is(err, apron.ErrDenied) {
+	if _, err := ada.Auth(within(t), guest("ada")); !errors.Is(err, protocol.ErrDenied) {
 		t.Fatalf("auth with both names taken: %v", err)
 	}
-	if _, err := ada.Call(within(t), "history", apron.HistoryParams{}); !errors.As(err, new(*apron.Error)) {
+	if _, err := ada.Call(within(t), "history", protocol.HistoryParams{}); !errors.As(err, new(*protocol.Error)) {
 		t.Fatalf("history before sign-in: %v", err)
 	}
 	if err := ada.Sync(within(t)); err != nil {
@@ -1008,10 +1010,10 @@ func TestCommandList(t *testing.T) {
 	run(t, bea, "/kick ada")
 	expect(t, bea, said("must be op"))
 
-	if _, err := ada.Command(within(t), "", "/msg op "+strings.Repeat("x", maxInputLength)); !errors.Is(err, apron.ErrTooLarge) {
+	if _, err := ada.Command(within(t), "", "/msg op "+strings.Repeat("x", maxInputLength)); !errors.Is(err, protocol.ErrTooLarge) {
 		t.Fatalf("long command: %v", err)
 	}
-	if _, err := ada.Command(within(t), "elsewhere", "/names"); !errors.Is(err, apron.ErrInvalidParams) {
+	if _, err := ada.Command(within(t), "elsewhere", "/names"); !errors.Is(err, protocol.ErrInvalidParams) {
 		t.Fatalf("another room: %v", err)
 	}
 }
@@ -1023,12 +1025,12 @@ func TestControlCharactersRefused(t *testing.T) {
 	ada, _ := c.signIn("ada")
 	alice.expect("ada joined")
 	for _, text := range []string{"\x1b[2Jcleared", "fake\ralice: hi", "bell\a", "two\nlines\x1b]0;title\a"} {
-		if _, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: text}}); !errors.Is(err, apron.ErrInvalidParams) {
+		if _, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: text}}); !errors.Is(err, protocol.ErrInvalidParams) {
 			t.Errorf("message %q: %v", text, err)
 		}
 	}
 	for _, line := range []string{"/me \x1b[31mred", "/away \a", "/topic \x1b]0;title\a", "/msg alice \x1b[2J"} {
-		if _, err := ada.Command(within(t), "", line); !errors.Is(err, apron.ErrInvalidParams) {
+		if _, err := ada.Command(within(t), "", line); !errors.Is(err, protocol.ErrInvalidParams) {
 			t.Errorf("command %q: %v", line, err)
 		}
 	}
@@ -1043,11 +1045,11 @@ func TestRateLimited(t *testing.T) {
 	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(1, time.Minute) }
 	ada, _ := c.signIn("ada")
 	post(t, ada, "one")
-	_, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: "two"}})
-	if !errors.Is(err, apron.ErrRetryAfter) {
+	_, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: "two"}})
+	if !errors.Is(err, protocol.ErrRetryAfter) {
 		t.Fatalf("over the limit: %v, want retry_after", err)
 	}
-	if delay, _, _ := apron.RetryDelay(err); delay != 3*time.Second {
+	if delay, _, _ := protocol.RetryDelay(err); delay != 3*time.Second {
 		t.Errorf("retry_after: %s (%v), want 3s", delay, err)
 	}
 }
@@ -1057,16 +1059,16 @@ func TestMeRateLimited(t *testing.T) {
 	c := newChat(t)
 	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(2, time.Minute) }
 	ada, _ := c.signIn("ada")
-	if _, err := ada.Me(within(t), apron.MeParams{Name: apron.To("ada2")}); err != nil {
+	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada2")}); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
-	if _, err := ada.Me(within(t), apron.MeParams{Status: apron.To(statusAway)}); err != nil {
+	if _, err := ada.Me(within(t), protocol.MeParams{Status: protocol.To(statusAway)}); err != nil {
 		t.Fatalf("away: %v", err)
 	}
-	if _, err := ada.Me(within(t), apron.MeParams{Name: apron.To("ada2"), Status: apron.To(statusAway)}); err != nil {
+	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada2"), Status: protocol.To(statusAway)}); err != nil {
 		t.Fatalf("no change: %v", err)
 	}
-	if _, err := ada.Me(within(t), apron.MeParams{Name: apron.To("ada3")}); !errors.Is(err, apron.ErrRetryAfter) {
+	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada3")}); !errors.Is(err, protocol.ErrRetryAfter) {
 		t.Fatalf("a third change at a rate of two: %v", err)
 	}
 }
@@ -1079,18 +1081,18 @@ func TestMessagePostedWholeOrRefused(t *testing.T) {
 	ada, you := c.signIn("ada")
 	bob := c.ssh("bob")
 	long := strings.Repeat("x", maxInputLength+1)
-	if _, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: "first\n" + long}}); !errors.Is(err, apron.ErrTooLarge) {
+	if _, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: "first\n" + long}}); !errors.Is(err, protocol.ErrTooLarge) {
 		t.Fatalf("a message with a line too long: %v", err)
 	}
 	post(t, ada, "one\ntwo\nthree")
 	for _, line := range []string{"one", "two", "three"} {
 		bob.expect(line)
 	}
-	if _, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: "four\nfive"}}); !errors.Is(err, apron.ErrRetryAfter) {
+	if _, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: "four\nfive"}}); !errors.Is(err, protocol.ErrRetryAfter) {
 		t.Fatalf("five lines at a rate of three: %v", err)
 	}
 	var texts []string
-	for _, m := range call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{RoomID: DefaultRoom}).Messages {
+	for _, m := range call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{RoomID: DefaultRoom}).Messages {
 		if m.From.UserID == you.UserID {
 			texts = append(texts, m.Body.Text)
 		}
