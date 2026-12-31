@@ -507,12 +507,9 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	return reply.Send(result)
 }
 
-// rename a member, as /nick does, keeping a linked server's user's "@host",
-// which /nick would drop.
+// rename renames a member as /nick does, but returns its error, and keeps
+// "@host" at the end of a linked server's user's name.
 func (g *Gateway) rename(ctx context.Context, s *session, name string) error {
-	if s.at == "" {
-		return g.run(ctx, s, "/nick "+name)
-	}
 	if err := g.checkRate(s, 1); err != nil {
 		return err
 	}

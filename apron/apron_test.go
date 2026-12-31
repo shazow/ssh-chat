@@ -1265,6 +1265,16 @@ func TestLinkInputChecked(t *testing.T) {
 	}
 }
 
+// A rename to a name that is taken fails.
+func TestMeNameTaken(t *testing.T) {
+	c := newChat(t)
+	c.ssh("alice")
+	ada, _ := c.signIn("ada")
+	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("alice")}); !errors.Is(err, protocol.ErrInvalidParams) {
+		t.Fatalf("a rename to a taken name: %v", err)
+	}
+}
+
 // A change of name or status counts against the rate limit.
 func TestMeRateLimited(t *testing.T) {
 	c := newChat(t)
