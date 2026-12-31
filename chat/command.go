@@ -444,9 +444,15 @@ func InitCommands(c *Commands) {
 			}
 
 			var focused []string
-			// We keep referring to names as sent, because they may include
-			// reserved characters chosen by the server.
-			for _, id := range strings.Fields(ids) {
+			for _, name := range strings.Split(ids, " ") {
+				// Only the server gives names with '@', so keep those as sent.
+				id := strings.TrimPrefix(name, "@")
+				if !strings.Contains(id, "@") {
+					id = sanitize.Name(id)
+				}
+				if id == "" {
+					continue // Skip
+				}
 				focused = append(focused, id)
 				if err := msg.From().Focused.Set(set.Itemize(id, set.ZeroValue)); err != nil {
 					return err

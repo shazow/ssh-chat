@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/apron-chat/apron-server-go/apron"
+	protocol "github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
@@ -32,11 +32,28 @@ import (
 // DefaultRoom is the room_id of the room, unless Config.Room is set.
 const DefaultRoom = "ssh-chat"
 
-// maxInputLength is ssh-chat's limit on one line of input.
-const maxInputLength = 1024
+const (
+	// statusAway is the status of a member who is /away.
+	statusAway protocol.Status = "away"
 
-// statusAway is the status of a member who is /away.
-const statusAway apron.Status = "away"
+	// watchInterval is how often the gateway syncs with the room on its own.
+	watchInterval = time.Second
+
+	// settleGrace is how long settle waits for replies after its barrier.
+	settleGrace = 10 * time.Millisecond
+
+	// maxQueued is how many messages a member may fall behind before it is
+	// closed.
+	maxQueued = 1000
+
+	// maxConnections is how many clients may be connected at once.
+	maxConnections = 1000
+
+	// maxSignIns is how many times guests may sign in from one address in
+	// signInWindow, as each sign-in announces a join.
+	maxSignIns   = 10
+	signInWindow = time.Minute
+)
 
 // Config of a Gateway.
 type Config struct {
@@ -68,12 +85,10 @@ type Gateway struct {
 	// roomCreated is the log_id where the room's history starts, and
 	// roomLogID that of the room's latest record, which has the topic and
 	// the addresses of linked servers in the room.
-	roomCreated apron.LogID
-	roomLogID   apron.LogID
+	roomCreated protocol.LogID
+	roomLogID   protocol.LogID
 	topic       string
 	links       []string
-
-	limiter func() rateio.Limiter
 
 	// A linked server's users share a rate limit, so that one link can't
 	// flood the room. The room is told when a link is throttled, at most
@@ -82,20 +97,17 @@ type Gateway struct {
 	linkLimits  map[string]rateio.Limiter
 	throttled   map[string]time.Time
 
-	stop     chan struct{}
-	stopOnce sync.Once
-
-	// Test hooks.
-	afterAuth     func(*server.Conn)
-	beforeDeliver func(*server.Conn, message.Message)
-
 	mu      sync.Mutex
 	userIDs map[*message.User]string
 	users   map[string]*message.User
-	exts    map[*message.User]apron.Ext    // Linked servers' users' ext.remote.
+	exts    map[*message.User]protocol.Ext // Linked servers' users' ext.remote.
 	members map[*message.User]*server.Conn // Apron members.
 	guests  int
 	log     logState
+
+	// signIns counts guests' sign-ins by address since signInsSince.
+	signIns      map[string]int
+	signInsSince time.Time
 }
 
 // New returns a Gateway that joins Apron clients to the host's room.
@@ -106,9 +118,8 @@ func New(config Config) *Gateway {
 		version: config.Version,
 		userIDs: make(map[*message.User]string),
 		users:   make(map[string]*message.User),
-		exts:    make(map[*message.User]apron.Ext),
+		exts:    make(map[*message.User]protocol.Ext),
 		members: make(map[*message.User]*server.Conn),
-		limiter: func() rateio.Limiter { return rateio.NewSimpleLimiter(3, 3*time.Second) },
 		// A link carries many people: five members' worth.
 		linkLimiter: func() rateio.Limiter { return rateio.NewSimpleLimiter(15, 3*time.Second) },
 		linkLimits:  make(map[string]rateio.Limiter),
@@ -121,7 +132,7 @@ func New(config Config) *Gateway {
 	if g.room == "" {
 		g.room = DefaultRoom
 	}
-	if !apron.ValidID(g.room) {
+	if !protocol.ValidID(g.room) {
 		panic("apron: Config.Room is not a valid room_id: " + g.room)
 	}
 	g.ids.Clock = &g.clock
@@ -139,37 +150,27 @@ func New(config Config) *Gateway {
 		OnConnect:    g.connected,
 		OnDisconnect: g.disconnected,
 		// Sign-in is as a guest, so any web page may connect.
-		CheckOrigin: server.AnyOrigin,
-		OnlyRoom:    g.room,
-		Browser:     server.BrowserLink(apron.LinkPage),
-		Links:       config.Links,
+		CheckOrigin:    server.AnyOrigin,
+		OnlyRoom:       g.room,
+		Browser:        server.BrowserLink(protocol.LinkPage),
+		MaxConnections: maxConnections,
+		Links:          config.Links,
 	})
 	g.server.Handle(commandlist.Method, router.ListHandler())
-	g.stop = make(chan struct{})
 	g.mu.Lock()
 	g.syncLocked()
 	g.mu.Unlock()
-	go g.watch(watchInterval)
+	go g.watch()
 	return g
 }
 
-// watchInterval is how often the gateway syncs with the room on its own.
-var watchInterval = time.Second
-
 // watch syncs with the room periodically, so that joins and leaves are seen
 // while nobody is connected over Apron.
-func (g *Gateway) watch(interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-g.stop:
-			return
-		case <-ticker.C:
-			g.mu.Lock()
-			g.syncLocked()
-			g.mu.Unlock()
-		}
+func (g *Gateway) watch() {
+	for range time.Tick(watchInterval) {
+		g.mu.Lock()
+		g.syncLocked()
+		g.mu.Unlock()
 	}
 }
 
@@ -181,12 +182,6 @@ func (g *Gateway) Handler() http.Handler {
 	return mux
 }
 
-// Shutdown closes every Apron connection.
-func (g *Gateway) Shutdown(ctx context.Context) error {
-	g.stopOnce.Do(func() { close(g.stop) })
-	return g.server.Shutdown(ctx)
-}
-
 // session is the Data of a signed in connection.
 type session struct {
 	user  *message.User
@@ -194,16 +189,16 @@ type session struct {
 	at    string // "@host" of a linked server's user, which ends its name.
 }
 
-var errDisconnected = apron.Denied("Disconnected from the chat")
+var errDisconnected = protocol.Denied("Disconnected from the chat")
 
-func (g *Gateway) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
-	info := apron.ServerInfo{
+func (g *Gateway) ServerInfo(context.Context, *server.Conn) protocol.ServerInfo {
+	info := protocol.ServerInfo{
 		Auth:  []string{"guest"},
 		Agent: "ssh-chat/" + g.version,
 		Title: "ssh-chat",
 		Welcome: "Join as a guest, with the name you ask for. You chat with everyone " +
 			"connected over SSH too; `/help` lists the commands.",
-		Status: []apron.Status{statusAway},
+		Status: []protocol.Status{statusAway},
 	}
 	if motd := g.host.Motd(); motd != "" {
 		info.Description = plain(motd)
@@ -211,20 +206,23 @@ func (g *Gateway) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return info
 }
 
-func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p apron.AuthParams, reply server.Reply[apron.AuthResult]) error {
+func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParams, reply server.Reply[protocol.AuthResult]) error {
 	if c.Data() != nil {
-		return apron.Denied("Already signed in")
+		return protocol.Denied("Already signed in")
 	}
 	if !g.auth.AllowAnonymous() {
-		return apron.Denied("This server lets in only SSH users with an allowed key")
+		return protocol.Denied("This server lets in only SSH users with an allowed key")
 	}
 	client := "apron"
 	if p.Agent != "" {
 		client += " " + p.Agent
 	}
 	conn := &connection{conn: c, name: p.Name, client: client}
-	if err := g.auth.CheckBans(conn.RemoteAddr(), nil, client); err != nil {
-		return apron.Denied("You are banned from this server")
+	if err := g.auth.CheckBans(conn.RemoteAddr(), nil, sanitize.Data(client, 64)); err != nil {
+		return protocol.Denied("You are banned from this server")
+	}
+	if err := g.checkSignIn(c.RemoteAddr()); err != nil {
+		return err
 	}
 	user, err := g.admit(ctx, c, conn)
 	if err != nil {
@@ -236,12 +234,9 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p apron.AuthParams, 
 	g.mu.Lock()
 	you, others, err := g.signInLocked(user, true)
 	if err == nil {
-		err = reply.Send(apron.AuthResult{You: you.CompleteWith(apron.User{}, published...)}, others...)
+		err = reply.Send(protocol.AuthResult{You: you.CompleteWith(protocol.User{}, published...)}, others...)
 	}
 	g.mu.Unlock()
-	if g.afterAuth != nil {
-		g.afterAuth(c)
-	}
 	return err
 }
 
@@ -272,6 +267,25 @@ func (g *Gateway) connected(ctx context.Context, c *server.Conn) error {
 		c.Send(others...)
 	}
 	return err
+}
+
+// checkSignIn counts a guest's sign-in against its address's limit. Only a
+// WebSocket client has an address.
+func (g *Gateway) checkSignIn(addr net.Addr) error {
+	if addr == nil {
+		return nil
+	}
+	ip, _, _ := net.SplitHostPort(addr.String())
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if time.Since(g.signInsSince) > signInWindow {
+		g.signIns, g.signInsSince = make(map[string]int), time.Now()
+	}
+	g.signIns[ip]++
+	if g.signIns[ip] > maxSignIns {
+		return protocol.RetryAfter("Too many sign-ins from your address", time.Until(g.signInsSince.Add(signInWindow)))
+	}
+	return nil
 }
 
 // admit joins a connection's user to the room, as a guest if its name is
@@ -308,7 +322,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 
 	// Delivery starts before the join, which sends the history. If the join
 	// fails, nothing is delivered and the connection stays open for another
-	// auth; once joined, the user's end closes the connection.
+	// auth. Once joined, closing the user closes the connection.
 	joined := make(chan bool, 1)
 	delivered := make(chan struct{})
 	if user.Virtual() {
@@ -322,7 +336,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 			}
 		}()
 		if motd := g.host.Motd(); motd != "" {
-			c.Notify(apron.Notice(g.room, plain(motd)))
+			c.Notify(protocol.Notice(g.room, plain(motd)))
 		}
 	}
 	_, err := g.host.Join(user)
@@ -334,10 +348,10 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 		joined <- false
 		user.Close()
 		<-delivered
-		return nil, apron.Denied("Could not join the chat: " + err.Error())
+		return nil, protocol.Denied("Could not join the chat: " + err.Error())
 	}
 	joined <- true
-	c.SetData(&session{user: user, limit: g.limiter(), at: at})
+	c.SetData(&session{user: user, limit: rateio.NewSimpleLimiter(3, time.Second*3), at: at})
 	g.mu.Lock()
 	g.members[user] = c
 	g.mu.Unlock()
@@ -357,23 +371,23 @@ func (g *Gateway) guest() string {
 
 // signInLocked returns the user object of a member who signs in, and, with
 // others, user notifications of the others in the room.
-func (g *Gateway) signInLocked(user *message.User, others bool) (apron.User, []apron.Frame, error) {
+func (g *Gateway) signInLocked(user *message.User, others bool) (protocol.User, []protocol.Frame, error) {
 	g.syncLocked()
 	you, ok := g.log.known[user]
 	if !ok {
-		return apron.User{}, nil, errDisconnected
+		return protocol.User{}, nil, errDisconnected
 	}
 	if !others {
 		return you, nil, nil
 	}
-	var frames []apron.Frame
+	var frames []protocol.Frame
 	for _, other := range g.membersLocked() {
 		if other.UserID == you.UserID {
 			continue
 		}
-		frame, err := apron.Encode(apron.UserUpdate{New: other})
+		frame, err := protocol.Encode(protocol.UserUpdate{New: other})
 		if err != nil {
-			return apron.User{}, nil, err
+			return protocol.User{}, nil, err
 		}
 		frames = append(frames, frame)
 	}
@@ -392,42 +406,46 @@ func (g *Gateway) disconnected(c *server.Conn) {
 	s.user.Close()
 }
 
-func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessageParams, reply server.Reply[apron.MessageResult]) error {
+func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.MessageParams, reply server.Reply[protocol.MessageResult]) error {
 	if !p.ReplyTo.IsZero() {
 		if _, ok := g.ids.Key(p.ReplyTo.MessageID); !ok {
-			return apron.InvalidParams("reply_to names no recent message")
+			return protocol.InvalidParams("reply_to names no recent message")
 		}
 	}
 	s, _ := c.Data().(*session)
-	// SSH users read each line with mentions written as names; its record
-	// keeps the text as written, with the mentions it has.
-	var lines []string
-	var bodies []apron.Body
-	g.mu.Lock()
-	from, rest := apron.User{Ext: g.exts[s.user]}, slices.Clone(p.Body.Mentions)
+	var texts []string
 	for text := range strings.SplitSeq(strings.ReplaceAll(p.Body.Text, "\r\n", "\n"), "\n") {
 		if text = strings.TrimRight(text, " \t"); text != "" {
-			line, mentioned := g.forSSHLocked(apron.Message{From: from, Body: apron.Body{Text: text, Mentions: p.Body.Mentions}})
-			lines, bodies = append(lines, line), append(bodies, apron.Body{Text: text, Mentions: mentioned})
-			rest = slices.DeleteFunc(rest, func(id string) bool { return slices.Contains(mentioned, id) })
+			texts = append(texts, text)
 		}
 	}
-	g.mu.Unlock()
-	if len(lines) == 0 {
-		return apron.InvalidParams("A new message needs text")
+	if len(texts) == 0 {
+		return protocol.InvalidParams("A new message needs text")
 	}
-	// Mentions that the text doesn't show go with the first line.
-	bodies[0].Mentions = append(bodies[0].Mentions, rest...)
 	// Check every line before posting any, so that a message is posted whole
 	// or refused.
-	for _, line := range lines {
-		if err := checkLine(line); err != nil {
+	for _, text := range texts {
+		if err := checkLine(text); err != nil {
 			return err
 		}
 	}
-	if err := g.checkRate(s, len(lines)); err != nil {
+	if err := g.checkRate(s, len(texts)); err != nil {
 		return err
 	}
+	// SSH users read each line with mentions written as names; its record
+	// keeps the text as written, with the mentions it has.
+	lines := make([]string, len(texts))
+	bodies := make([]protocol.Body, len(texts))
+	g.mu.Lock()
+	from, rest := protocol.User{Ext: g.exts[s.user]}, slices.Clone(p.Body.Mentions)
+	for i, text := range texts {
+		line, mentioned := g.forSSHLocked(protocol.Message{From: from, Body: protocol.Body{Text: text, Mentions: p.Body.Mentions}})
+		lines[i], bodies[i] = line, protocol.Body{Text: text, Mentions: mentioned}
+		rest = slices.DeleteFunc(rest, func(id string) bool { return slices.Contains(mentioned, id) })
+	}
+	g.mu.Unlock()
+	// Mentions that the text doesn't show go with the first line.
+	bodies[0].Mentions = append(bodies[0].Mentions, rest...)
 	var posted []message.PublicMsg
 	var err error
 	for i, line := range lines {
@@ -462,7 +480,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 	if err != nil {
 		return err
 	}
-	var result apron.MessageResult
+	var result protocol.MessageResult
 	if len(posted) > 0 {
 		result.MessageID, _ = g.ids.Lookup(keyOf(posted[0]))
 	}
@@ -486,7 +504,7 @@ func (g *Gateway) rename(ctx context.Context, s *session, name string) error {
 	member.SetID(name + s.at)
 	if err := g.host.Rename(old, member); err != nil {
 		member.SetID(old)
-		return apron.InvalidParams(err.Error())
+		return protocol.InvalidParams(err.Error())
 	}
 	return g.settle(ctx, s.user)
 }
@@ -506,19 +524,19 @@ func (g *Gateway) run(ctx context.Context, s *session, line string) error {
 func (g *Gateway) start(s *session, line string) error {
 	cmd, ok := message.NewPublicMsg(line, s.user).ParseCommand()
 	if !ok {
-		return apron.InvalidParams("A command starts with /")
+		return protocol.InvalidParams("A command starts with /")
 	}
 	g.host.HandleMsg(cmd)
 	return nil
 }
 
-func (g *Gateway) Me(ctx context.Context, c *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
+func (g *Gateway) Me(ctx context.Context, c *server.Conn, p protocol.MeParams, reply server.Reply[protocol.CurrentUser]) error {
 	s, _ := c.Data().(*session)
 	before := c.Identity()
 	if p.Name.Set && sanitize.Name(p.Name.Value)+s.at != s.user.Name() {
 		name := sanitize.Name(p.Name.Value)
 		if name == "" {
-			return apron.InvalidParams("A name needs letters, digits, '.', '_', or '-'")
+			return protocol.InvalidParams("A name needs letters, digits, '.', '_', or '-'")
 		}
 		if err := g.rename(ctx, s, name); err != nil {
 			return err
@@ -550,11 +568,11 @@ func (g *Gateway) Me(ctx context.Context, c *server.Conn, p apron.MeParams, repl
 // checkLine refuses a line that is too long, or has control characters,
 // which SSH users' terminals would act on.
 func checkLine(line string) error {
-	if len(line) > maxInputLength {
-		return apron.TooLarge(fmt.Sprintf("A line is at most %d bytes", maxInputLength))
+	if len(line) > sshchat.MaxInputLength {
+		return protocol.TooLarge(fmt.Sprintf("A line is at most %d bytes", sshchat.MaxInputLength))
 	}
 	if strings.ContainsFunc(line, unicode.IsControl) {
-		return apron.InvalidParams("A line can't have control characters")
+		return protocol.InvalidParams("A line can't have control characters")
 	}
 	return nil
 }
@@ -563,7 +581,7 @@ func checkLine(line string) error {
 // server's user's against its link's too.
 func (g *Gateway) checkRate(s *session, lines int) error {
 	if s.limit.Count(lines) != nil {
-		return apron.RetryAfter("Rate limiting is in effect", 3*time.Second)
+		return protocol.RetryAfter("Rate limiting is in effect", 3*time.Second)
 	}
 	if s.at == "" {
 		return nil
@@ -587,22 +605,22 @@ func (g *Gateway) checkRate(s *session, lines int) error {
 	if tell {
 		g.host.Send(message.NewAnnounceMsg(fmt.Sprintf("Messages from %s are being throttled: it is sending too many.", server)))
 	}
-	return apron.RetryAfter("Rate limiting is in effect for "+server, 3*time.Second)
+	return protocol.RetryAfter("Rate limiting is in effect for "+server, 3*time.Second)
 }
 
 const throttleNotice = time.Minute
 
 // withNames returns the text of a body from a member as SSH users read it.
-func (g *Gateway) withNames(s *session, body apron.Body) string {
+func (g *Gateway) withNames(s *session, body protocol.Body) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	text, _ := g.forSSHLocked(apron.Message{From: apron.User{Ext: g.exts[s.user]}, Body: body})
+	text, _ := g.forSSHLocked(protocol.Message{From: protocol.User{Ext: g.exts[s.user]}, Body: body})
 	return text
 }
 
 // forSSHLocked returns a message's text with mentions written as names, as
 // SSH users write them, and the user_ids it mentions.
-func (g *Gateway) forSSHLocked(m apron.Message) (string, []string) {
+func (g *Gateway) forSSHLocked(m protocol.Message) (string, []string) {
 	var mentioned []string
 	text := writeMentions(m.Body.Text, func(token string) (string, bool) {
 		id, ok := remote.Mentioned(m, token)
@@ -651,9 +669,9 @@ type barrier struct {
 func (b *barrier) To() *message.User { return b.to }
 
 // settle waits for what the room is still sending a member, such as replies
-// to a command. The room sends those from a goroutine each, so they are not
-// ordered: once a barrier sent the same way arrives, the others have most
-// likely arrived too, after a moment's grace.
+// to a command. The room sends each from its own goroutine, so they are not
+// ordered. Once a barrier sent the same way arrives, the others most likely
+// have too, and settle waits settleGrace for any stragglers.
 func (g *Gateway) settle(ctx context.Context, user *message.User) error {
 	if user.Virtual() {
 		return nil
@@ -673,8 +691,6 @@ func (g *Gateway) settle(ctx context.Context, user *message.User) error {
 	}
 	return g.flush(ctx, user)
 }
-
-const settleGrace = 10 * time.Millisecond
 
 // flush waits until what the room has sent a member so far is delivered.
 func (g *Gateway) flush(ctx context.Context, user *message.User) error {
@@ -725,12 +741,9 @@ func (g *Gateway) flushOthers(ctx context.Context, except *message.User) {
 	}
 }
 
-// maxQueued is how many messages a member may fall behind before it is closed.
-const maxQueued = 1000
-
 // consume delivers what the room sends a member until it is closed. It
-// queues each message at once, so the room never waits for deliver, which
-// takes g.mu, whose holder may be waiting for the room's lock.
+// queues each message right away so the room never waits on deliver, as
+// deliver takes g.mu and the holder of g.mu may be waiting on the room.
 func (g *Gateway) consume(c *server.Conn, user *message.User) {
 	var mu sync.Mutex
 	var queue []message.Message
@@ -753,7 +766,7 @@ func (g *Gateway) consume(c *server.Conn, user *message.User) {
 		})
 		close(closed)
 	}()
-	var last apron.LogID
+	var last protocol.LogID
 	for {
 		select {
 		case <-ready:
@@ -775,27 +788,24 @@ func (g *Gateway) consume(c *server.Conn, user *message.User) {
 	}
 }
 
-// deliver sends a message from the room to a member's connection, which has
-// the records up to log_id last. It sends under g.mu, so that records and
-// user notifications stay in order.
-func (g *Gateway) deliver(c *server.Conn, user *message.User, last *apron.LogID, m message.Message) {
+// deliver sends a message from the room to a member's connection. last is
+// the log_id of the latest record the connection has. It sends under g.mu,
+// so that records and user notifications stay in order.
+func (g *Gateway) deliver(c *server.Conn, user *message.User, last *protocol.LogID, m message.Message) {
 	if b, ok := m.(*barrier); ok {
 		close(b.done)
 		return
-	}
-	if g.beforeDeliver != nil {
-		g.beforeDeliver(c, m)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch m := m.(type) {
 	case *message.SystemMsg:
-		c.Notify(apron.Notice(g.room, plain(m.Body())))
+		c.Notify(protocol.Notice(g.room, plain(m.Body())))
 	case *message.PrivateMsg:
 		from, to := g.userIDLocked(m.From()), g.userIDLocked(m.To())
-		c.Notify(apron.Message{
-			RoomID: g.room, From: apron.User{UserID: from, Name: apronName(m.From().Name(), g.exts[m.From()])}, Body: apron.Body{Text: m.Body()},
-			Ext: apron.Ext{}.With("ssh-chat", map[string]any{"private": true, "to": to}),
+		c.Notify(protocol.Message{
+			RoomID: g.room, From: protocol.User{UserID: from, Name: apronName(m.From().Name(), g.exts[m.From()])}, Body: protocol.Body{Text: m.Body()},
+			Ext: protocol.Ext{}.With("ssh-chat", map[string]any{"private": true, "to": to}),
 		})
 	case message.PublicMsg, *message.EmoteMsg, *message.AnnounceMsg:
 		if id, ok := g.ids.Lookup(keyOf(m)); !ok || !g.log.present[id] {
@@ -806,8 +816,8 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *apron.LogID,
 		if id <= *last {
 			return // Delivered already.
 		}
-		// Two messages posted at once can arrive in the other order than
-		// the history has them: send the earlier ones first.
+		// Two messages posted at once can arrive out of history order, so
+		// send any earlier ones first.
 		for _, e := range g.log.entries {
 			if eid, ok := g.ids.Lookup(keyOf(e)); ok && eid > *last && eid < id && due(user, e) {
 				g.liveLocked(c, e, eid)
@@ -819,12 +829,12 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *apron.LogID,
 }
 
 // liveLocked sends a connection the record of a message.
-func (g *Gateway) liveLocked(c *server.Conn, m message.Message, id apron.LogID) {
+func (g *Gateway) liveLocked(c *server.Conn, m message.Message, id protocol.LogID) {
 	record, ok := g.recordLocked(m, id)
 	switch {
 	case !ok:
 	case record.Membership != nil:
-		c.Notify(apron.RoomUpdate{Memberships: []apron.Membership{*record.Membership}})
+		c.Notify(protocol.RoomUpdate{Memberships: []protocol.Membership{*record.Membership}})
 	default:
 		c.Notify(*record.Message)
 	}
@@ -852,7 +862,7 @@ type connection struct {
 	conn   *server.Conn
 	name   string
 	client string
-	remote apron.User // Who a link's connection asked to be.
+	remote protocol.User // Who a link's connection asked to be.
 }
 
 // remoteUser reports whether the connection is a linked server's user's.

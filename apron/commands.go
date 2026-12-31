@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/apron-chat/apron-server-go/apron"
+	protocol "github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
@@ -62,13 +62,13 @@ func (g *Gateway) isOp(_ context.Context, c *server.Conn, _ string) bool {
 	return ok && g.host.IsOp(s.user)
 }
 
-// before checks a command line as a line of input, with mentions written as
-// names, and keeps it in the call's Data.
+// before checks a command line as a line of input, and keeps it in the
+// call's Data with mentions written as names.
 func (g *Gateway) before(_ context.Context, call *commands.Call) error {
 	s, _ := call.Conn.Data().(*session)
-	text := strings.TrimSpace(g.withNames(s, call.Params.Body))
+	text := strings.TrimSpace(call.Params.Body.Text)
 	if strings.ContainsAny(text, "\r\n") {
-		return apron.InvalidParams("A command is one line")
+		return protocol.InvalidParams("A command is one line")
 	}
 	if err := checkLine(text); err != nil {
 		return err
@@ -76,6 +76,7 @@ func (g *Gateway) before(_ context.Context, call *commands.Call) error {
 	if err := g.checkRate(s, 1); err != nil {
 		return err
 	}
+	text = g.withNames(s, protocol.Body{Text: text, Mentions: call.Params.Body.Mentions})
 	call.Data = text
 	_, call.Args, _ = commands.Parse(text)
 	return nil
