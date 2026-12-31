@@ -473,6 +473,9 @@ func (g *Gateway) rename(ctx context.Context, s *session, name string) error {
 	if s.at == "" {
 		return g.run(ctx, s, "/nick "+name)
 	}
+	if err := g.checkRate(s, 1); err != nil {
+		return err
+	}
 	member, ok := g.host.MemberByID(s.user.ID())
 	if !ok {
 		return errDisconnected

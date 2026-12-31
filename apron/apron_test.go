@@ -1192,6 +1192,43 @@ func TestLinkRateLimited(t *testing.T) {
 	post(t, ben, "unaffected")
 }
 
+// A linked server's users' input is checked as anyone's: their renames and
+// each line count against the rate limits, and control characters are
+// refused.
+func TestLinkInputChecked(t *testing.T) {
+	c := newChat(t)
+	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(2, time.Minute) }
+	c.gateway.linkLimiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(3, time.Minute) }
+	link := aprontest.Connect(t, c.gateway.server)
+	if _, err := link.Auth(within(t), apron.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	as := func(user string) map[string]any { return map[string]any{"remote": map[string]string{"user_id": user}} }
+	say := func(user, text string) error {
+		_, err := aprontest.Call[apron.MessageResult](within(t), link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": text}, "ext": as(user)})
+		return err
+	}
+	rename := func(user, name string) error {
+		_, err := aprontest.Call[apron.CurrentUser](within(t), link, "me", map[string]any{"name": name, "ext": as(user)})
+		return err
+	}
+	if err := say("bob", "\x1b[2Jhi"); !errors.Is(err, apron.ErrInvalidParams) {
+		t.Fatalf("control characters: %v", err)
+	}
+	if err := rename("bob", "bob2"); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if err := say("bob", "one"); err != nil {
+		t.Fatalf("message: %v", err)
+	}
+	if err := rename("bob", "bob3"); !errors.Is(err, apron.ErrRetryAfter) {
+		t.Fatalf("a third line at a rate of two: %v", err)
+	}
+	if err := say("carol", "a\nb"); !errors.Is(err, apron.ErrRetryAfter) {
+		t.Fatalf("four lines at the link's rate of three: %v", err)
+	}
+}
+
 // A change of name or status counts against the rate limit.
 func TestMeRateLimited(t *testing.T) {
 	c := newChat(t)
