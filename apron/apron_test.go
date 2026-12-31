@@ -383,8 +383,10 @@ func TestOpsAndPolicy(t *testing.T) {
 	post(t, ada, "can anyone hear me")
 	expect(t, ada, said("can anyone hear me"))
 	op.say("marker")
-	if line := bob.expect("op: "); !strings.Contains(line, "marker") {
-		t.Fatalf("bob saw a muted member's message: %q", line)
+	for line := bob.expect(""); !strings.Contains(line, "marker"); line = bob.expect("") {
+		if strings.Contains(line, "can anyone hear me") {
+			t.Fatalf("bob saw a muted member's message: %q", line)
+		}
 	}
 
 	// Kicked: the connection closes with an error.
@@ -426,6 +428,50 @@ func TestSignInsLimited(t *testing.T) {
 		}
 		if i == maxSignIns && !errors.Is(err, protocol.ErrRetryAfter) {
 			t.Fatalf("a sign-in past the limit: %v", err)
+		}
+	}
+
+	// An IPv6 client may have a whole /64.
+	for i := range maxSignIns + 1 {
+		err := c.gateway.checkSignIn(&net.TCPAddr{IP: net.ParseIP(fmt.Sprintf("2001:db8::%x", i+1))})
+		if i == maxSignIns && !errors.Is(err, protocol.ErrRetryAfter) {
+			t.Fatalf("a sign-in past the limit from the same /64: %v", err)
+		}
+	}
+}
+
+// One address may have only so many connections open at once.
+func TestConnectionsLimited(t *testing.T) {
+	c := newChat(t)
+	var clients []*aprontest.Client
+	for range maxAddrConnections + 1 {
+		client, err := aprontest.Dial(within(t), c.wsURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clients = append(clients, client)
+	}
+	f, err := clients[maxAddrConnections].Expect(within(t), func(f aprontest.Frame) bool { return f.Error != nil && f.ID == "" })
+	if err != nil || !errors.Is(f.Error, protocol.ErrRetryAfter) {
+		t.Fatalf("a connection past the limit: %v %v", f.Error, err)
+	}
+
+	// Closed connections no longer count.
+	for _, client := range clients {
+		client.Close()
+	}
+	ctx := within(t)
+	for {
+		c.gateway.mu.Lock()
+		n := len(c.gateway.conns)
+		c.gateway.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("closed connections still counted: %d", n)
+		case <-time.After(time.Millisecond):
 		}
 	}
 }
@@ -909,11 +955,13 @@ func TestFallingBehindCloses(t *testing.T) {
 	c.ssh("alice")
 	ada, _ := c.signIn("ada")
 	alice, _ := c.host.MemberByID("alice")
+	// Holding the lock keeps every message queued, so that nothing but the
+	// queue's cap can close the connection.
 	c.gateway.mu.Lock()
+	defer c.gateway.mu.Unlock()
 	for i := range maxQueued + 100 {
 		c.host.HandleMsg(message.NewPublicMsg(fmt.Sprintf("line %d", i), alice.User))
 	}
-	c.gateway.mu.Unlock()
 	if _, err := ada.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, protocol.ErrClosed) {
 		t.Fatalf("the connection stayed open: %v", err)
 	}
@@ -1293,6 +1341,20 @@ func TestMeRateLimited(t *testing.T) {
 	}
 	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada4")}); !errors.Is(err, protocol.ErrRetryAfter) {
 		t.Fatalf("a fourth change at a rate of three: %v", err)
+	}
+}
+
+// Asking for the name a member has is no change, though they have a symbol.
+func TestMeSameNameWithSymbol(t *testing.T) {
+	c := newChat(t)
+	op := c.sshOp("op")
+	ada, _ := c.signIn("ada")
+	op.say("/rename ada ada *")
+	expect(t, ada, said("Assigned symbol"))
+	for range 4 {
+		if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada")}); err != nil {
+			t.Fatalf("no change: %v", err)
+		}
 	}
 }
 

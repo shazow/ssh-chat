@@ -538,6 +538,10 @@ func TestServerAssignedName(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectOutput(t, buffer, "-> Focusing: alice, bob@remote.example, a_name_too_long_"+message.Newline)
+	if err := sendCommand("/focus @@alice alice@x", alice, ch, &buffer); err != nil {
+		t.Fatal(err)
+	}
+	expectOutput(t, buffer, "-> Focusing: alice, alicex"+message.Newline)
 	if err := sendCommand("/ignore bob@remote.example", alice, ch, &buffer); err != nil {
 		t.Fatal(err)
 	}
