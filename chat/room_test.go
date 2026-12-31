@@ -505,7 +505,7 @@ func TestRoomNamesPrefix(t *testing.T) {
 	}
 }
 
-// Commands take a name with '@', which only the server assigns, as it is.
+// Only the server gives names with '@', so commands take them as sent.
 func TestServerAssignedName(t *testing.T) {
 	var buffer []byte
 
@@ -533,6 +533,11 @@ func TestServerAssignedName(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectOutput(t, buffer, "-> Focusing: bob@remote.example"+message.Newline)
+	// Other names are cleaned up, as ever.
+	if err := sendCommand("/focus @alice @bob@remote.example a_name_too_long_to_keep", alice, ch, &buffer); err != nil {
+		t.Fatal(err)
+	}
+	expectOutput(t, buffer, "-> Focusing: alice, bob@remote.example, a_name_too_long_"+message.Newline)
 	if err := sendCommand("/ignore bob@remote.example", alice, ch, &buffer); err != nil {
 		t.Fatal(err)
 	}
