@@ -1138,8 +1138,8 @@ func TestRateLimited(t *testing.T) {
 }
 
 // A message of several lines is posted whole or refused: a line too long
-// refuses it before any is posted, and it counts once against the rate,
-// so one of more lines than the rate allows at once is posted.
+// refuses it before any is posted, and each line counts against the rate,
+// as over SSH.
 func TestMessagePostedWholeOrRefused(t *testing.T) {
 	c := newChat(t)
 	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(3, time.Minute) }
@@ -1149,18 +1149,20 @@ func TestMessagePostedWholeOrRefused(t *testing.T) {
 	if _, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: "first\n" + long}}); !errors.Is(err, apron.ErrTooLarge) {
 		t.Fatalf("a message with a line too long: %v", err)
 	}
-	post(t, ada, "one\ntwo\nthree\nfour\nfive") // Five lines at a rate of three.
-	for _, line := range []string{"one", "two", "three", "four", "five"} {
+	post(t, ada, "one\ntwo\nthree")
+	for _, line := range []string{"one", "two", "three"} {
 		bob.expect(line)
 	}
-	// "first" was never posted: the room's history has the five lines only.
+	if _, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: "four\nfive"}}); !errors.Is(err, apron.ErrRetryAfter) {
+		t.Fatalf("five lines at a rate of three: %v", err)
+	}
 	var texts []string
 	for _, m := range call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{RoomID: DefaultRoom}).Messages {
 		if m.From.UserID == you.UserID {
 			texts = append(texts, m.Body.Text)
 		}
 	}
-	if strings.Join(texts, ",") != "one,two,three,four,five" {
+	if strings.Join(texts, ",") != "one,two,three" {
 		t.Fatalf("ada's messages in history: %q", texts)
 	}
 }
