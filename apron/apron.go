@@ -588,7 +588,8 @@ func (g *Gateway) flushOthers(ctx context.Context, except *message.User) {
 
 // consume delivers what the room sends a member until it is closed. It
 // queues each message right away so the room never waits on deliver, as
-// deliver takes g.mu and the holder of g.mu may be waiting on the room.
+// deliver takes g.mu and the holder of g.mu may be waiting on the room. A
+// member too far behind is closed at once, even while deliver waits.
 func (g *Gateway) consume(c *server.Conn, user *message.User) {
 	var mu sync.Mutex
 	var queue []message.Message
@@ -600,6 +601,7 @@ func (g *Gateway) consume(c *server.Conn, user *message.User) {
 			if len(queue) >= maxQueued {
 				mu.Unlock()
 				user.Close()
+				c.CloseWithError(errDisconnected)
 				return
 			}
 			queue = append(queue, m)

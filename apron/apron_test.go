@@ -921,11 +921,13 @@ func TestFallingBehindCloses(t *testing.T) {
 	c.ssh("alice")
 	ada, _ := c.signIn("ada")
 	alice, _ := c.host.MemberByID("alice")
+	// Holding the lock keeps every message queued, so that nothing but the
+	// queue's cap can close the connection.
 	c.gateway.mu.Lock()
+	defer c.gateway.mu.Unlock()
 	for i := range maxQueued + 100 {
 		c.host.HandleMsg(message.NewPublicMsg(fmt.Sprintf("line %d", i), alice.User))
 	}
-	c.gateway.mu.Unlock()
 	if _, err := ada.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, protocol.ErrClosed) {
 		t.Fatalf("the connection stayed open: %v", err)
 	}
