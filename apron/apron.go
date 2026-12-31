@@ -30,8 +30,13 @@ import (
 // DefaultRoom is the room_id of the room, unless Config.Room is set.
 const DefaultRoom = "ssh-chat"
 
-// statusAway is the status of a member who is /away.
-const statusAway protocol.Status = "away"
+const (
+	// statusAway is the status of a member who is /away.
+	statusAway protocol.Status = "away"
+
+	// watchInterval is how often the gateway syncs with the room on its own.
+	watchInterval = time.Second
+)
 
 // Config of a Gateway.
 type Config struct {
@@ -57,9 +62,7 @@ type Gateway struct {
 	roomLogID   protocol.LogID
 	topic       string
 
-	limiter  func() rateio.Limiter
-	stop     chan struct{}
-	stopOnce sync.Once
+	limiter func() rateio.Limiter
 
 	// Test hooks.
 	afterAuth     func(*server.Conn)
@@ -111,31 +114,20 @@ func New(config Config) *Gateway {
 		Browser:     server.BrowserLink(protocol.LinkPage),
 	})
 	g.server.Handle(commands.ListMethod, router.ListHandler())
-	g.stop = make(chan struct{})
 	g.mu.Lock()
 	g.syncLocked()
 	g.mu.Unlock()
-	go g.watch(watchInterval)
+	go g.watch()
 	return g
 }
 
-// watchInterval is how often the gateway syncs with the room on its own.
-var watchInterval = time.Second
-
 // watch syncs with the room periodically, so that joins and leaves are seen
 // while nobody is connected over Apron.
-func (g *Gateway) watch(interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-g.stop:
-			return
-		case <-ticker.C:
-			g.mu.Lock()
-			g.syncLocked()
-			g.mu.Unlock()
-		}
+func (g *Gateway) watch() {
+	for range time.Tick(watchInterval) {
+		g.mu.Lock()
+		g.syncLocked()
+		g.mu.Unlock()
 	}
 }
 
@@ -145,12 +137,6 @@ func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/{$}", g.server)
 	return mux
-}
-
-// Shutdown closes every Apron connection.
-func (g *Gateway) Shutdown(ctx context.Context) error {
-	g.stopOnce.Do(func() { close(g.stop) })
-	return g.server.Shutdown(ctx)
 }
 
 // session is the Data of a signed in connection.

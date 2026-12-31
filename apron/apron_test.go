@@ -29,9 +29,6 @@ import (
 	"github.com/shazow/ssh-chat/sshd"
 )
 
-// Sync often, so that tests soon see changes only the watch notices.
-func init() { watchInterval = 10 * time.Millisecond }
-
 // testChat is an ssh-chat Host with the gateway in front of it.
 type testChat struct {
 	t       *testing.T
@@ -63,7 +60,7 @@ func newChat(t *testing.T) *testChat {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		gateway.Shutdown(ctx)
+		gateway.server.Shutdown(ctx)
 		web.Close()
 		listener.Close()
 	})
