@@ -318,6 +318,9 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	at := conn.at()
 	if at != "" {
 		// Each join is announced, so it counts against the link's rate limit.
+		// A new user refused for it is tried again without its name, which
+		// counts again, but in a window over the limit already, which that
+		// doesn't extend.
 		if err := g.checkLink(at, 1); err != nil {
 			return nil, err
 		}
