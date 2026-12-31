@@ -221,7 +221,11 @@ func main() {
 		if err != nil {
 			fail(12, "Invalid --apron-link: %v\n", err)
 		}
-		gateway := apron.New(apron.Config{Host: host, Auth: auth, Version: Version, Room: bind.room(), Links: links.Mirror, HostKey: hostKey})
+		apronConfig := apron.Config{Host: host, Auth: auth, Version: Version, Room: bind.room(), HostKey: hostKey}
+		if len(links) > 0 {
+			apronConfig.Links = links.Mirror
+		}
+		gateway := apron.New(apronConfig)
 		apronListener, address, err := bind.open()
 		if err != nil {
 			fail(10, "Failed to listen for apron.chat on socket: %v\n", err)

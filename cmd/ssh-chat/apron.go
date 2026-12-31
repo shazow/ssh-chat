@@ -3,9 +3,11 @@ package main
 import (
 	"crypto/tls"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	protocol "github.com/apron-chat/apron-server-go/apron"
@@ -77,9 +79,9 @@ func (b apronBind) open() (net.Listener, string, error) {
 
 // printLinks prints the invite for each linked server.
 func printLinks(links remote.Tokens, address, room string) {
-	for token, mirror := range links {
+	for _, token := range slices.Sorted(maps.Keys(links)) {
 		invite := protocol.Link{Server: address, Room: room, Token: token}.URL(protocol.LinkPage)
-		fmt.Printf("Share with %s: /remote connect `%s`\n", mirror, invite)
+		fmt.Printf("Share with %s: /remote connect `%s`\n", links[token], invite)
 	}
 }
 
