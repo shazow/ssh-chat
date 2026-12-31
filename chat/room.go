@@ -88,7 +88,7 @@ func (r *Room) SetCommands(commands Commands) {
 	r.commands = commands
 }
 
-// Commands returns the room's command handlers, which are not to be changed.
+// Commands returns the room's command handlers.
 func (r *Room) Commands() Commands { return r.commands }
 
 // Close the room and all the users it contains.
@@ -185,8 +185,7 @@ func (r *Room) History(u *message.User) {
 	}
 }
 
-// HistoryBuffer returns the room's recent message history, which other
-// frontends can read, such as to page it.
+// HistoryBuffer returns the room's recent message history.
 func (r *Room) HistoryBuffer() *message.History {
 	return r.history
 }

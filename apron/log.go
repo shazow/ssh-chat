@@ -15,39 +15,28 @@ import (
 	"github.com/shazow/ssh-chat/set"
 )
 
-// The room's log, as Apron clients see it, is its history buffer: each
-// message there is a record, with a message_id derived from its time as
-// the gateway first sees it, in the buffer's order. Joins and leaves,
-// which ssh-chat announces, are membership records. The buffer keeps only
-// the latest messages, so the log starts where the buffer does, once it
-// has dropped one (§4.3.3); when what it drops held memberships, the
-// gateway appends a membership record of its own first, which lists every
-// member, so that the log still tells who is in the room.
-
-// logState is what the gateway keeps about the log. Guarded by Gateway.mu.
+// logState is the room's log as Apron clients see it: the history buffer,
+// with joins and leaves as membership records. Guarded by Gateway.mu.
 type logState struct {
-	// entries is the buffer as of the last sync, oldest first.
-	entries []message.Message
-	// present are the log_ids of entries.
-	present map[apron.LogID]bool
-	// memberships are the join and leave announcements in the buffer, by
-	// log_id.
-	memberships map[apron.LogID]*apron.Membership
-	// snapshots are the membership records the gateway appended, each
-	// listing every member, oldest first, while they are in the log.
+	entries     []message.Message // The buffer as of the last sync.
+	present     map[apron.LogID]bool
+	memberships map[apron.LogID]*apron.Membership // Joins and leaves.
+
+	// snapshots are membership records of every member, which the gateway
+	// adds when the buffer drops joins and leaves.
 	snapshots []apron.Membership
-	// replyTo holds what messages from Apron clients reply to, which
-	// ssh-chat has no place for, by message key, while they are in the
-	// buffer.
+
+	// replyTo has what messages from Apron clients reply to.
 	replyTo map[msgKey]apron.MessageRef
-	// known are the members as last seen, as current user objects: what
-	// every client has been told of them. departed are those who have left
-	// since, latest last, whose leave may not be announced yet.
+
+	// known are the members as clients were last told of them, and
+	// departed those who left since, whose leave may not be announced yet.
 	known    map[*message.User]apron.User
 	departed []apron.User
-	// oldest and newest are the log_ids of the buffer's oldest and newest
-	// messages at the last sync; evicted is set once the buffer has dropped
-	// one, after which the log starts at the buffer's oldest.
+
+	// oldest and newest are the log_ids of the buffer's ends. Once the
+	// buffer has dropped a message, evicted is set, and the log starts at
+	// oldest.
 	oldest, newest apron.LogID
 	evicted        bool
 }
@@ -58,8 +47,7 @@ func (l *logState) init() {
 	l.known = make(map[*message.User]apron.User)
 }
 
-// msgKey identifies one message of the room's: the room hands the same
-// message to every member, and its timestamp is taken when it is made.
+// msgKey identifies a message, which the room hands to every member.
 type msgKey struct {
 	kind string
 	from *message.User
@@ -67,9 +55,7 @@ type msgKey struct {
 	body string
 }
 
-// keyOf returns a message's key. It holds the message's body, not how it
-// renders, which names the sender as they are called now: a key must not
-// change when they rename.
+// keyOf returns a message's key, which a rename doesn't change.
 func keyOf(m message.Message) msgKey {
 	k := msgKey{kind: fmt.Sprintf("%T", m), when: m.Timestamp().UnixNano(), body: m.String()}
 	if b, ok := m.(interface{ Body() string }); ok {
@@ -81,27 +67,19 @@ func keyOf(m message.Message) msgKey {
 	return k
 }
 
-// maxDeparted bounds the members kept after they leave, for their leave's
-// announcement.
+// maxDeparted is how many members are kept after they leave.
 const maxDeparted = 64
 
-// What ssh-chat's room announces when a member joins or leaves.
+// Announcements of joins and leaves.
 var (
 	joinedRE = regexp.MustCompile(`^(.+) joined\. \(Connected: \d+\)$`)
 	leftRE   = regexp.MustCompile(`^(.+) left\. \(After .+\)$`)
 )
 
-// syncLocked brings the gateway's view of the log and the members up to
-// date with the room: it gives message_ids to new messages in the buffer,
-// in its order, recognizes joins and leaves, appends a membership record
-// of every member before the log loses memberships, and tells clients of
-// the members whose user objects changed (§3.3.3). It sends while g.mu is
-// held, so that every connection gets the changes in the order they were
-// seen.
+// syncLocked brings the log and the members up to date with the room: it
+// gives message_ids to new messages, recognizes joins and leaves, and tells
+// clients of members' changes.
 func (g *Gateway) syncLocked() {
-	// The whole buffer, read at once: Get takes at most what there is, and
-	// one added between Len and Get would drop the oldest from the view,
-	// as if the buffer had dropped it.
 	entries := g.host.HistoryBuffer().Get(math.MaxInt)
 	members := g.roomMembers()
 	present := make(map[apron.LogID]bool, len(entries))
@@ -123,8 +101,7 @@ func (g *Gateway) syncLocked() {
 			g.classifyLocked(id, a.Body(), members)
 		}
 	}
-	// Whether the log loses memberships: a join or leave left the buffer,
-	// or one of the gateway's membership records fell below its oldest.
+	// Whether a membership record left the log.
 	lost := false
 	for id, membership := range g.log.memberships {
 		if !present[id] {
@@ -134,14 +111,11 @@ func (g *Gateway) syncLocked() {
 			referenced[g.users[membership.Members[0].User.UserID]] = true
 		}
 	}
-	// A buffer that turned over entirely since the last sync may have
-	// dropped memberships the gateway never saw, newer than any it keeps.
+	// A buffer that turned over since the last sync may have dropped
+	// memberships the gateway never saw.
 	unseen := g.log.newest != 0 && !present[g.log.newest]
 	if len(entries) > 0 {
 		if g.log.oldest != 0 && g.log.oldest != oldest {
-			// The buffer drops only its oldest, so a new oldest means it
-			// dropped one: from now on, the log starts at the buffer's
-			// oldest (§4.3.3).
 			g.log.evicted = true
 		}
 		g.log.oldest, g.log.newest = oldest, newest
@@ -151,13 +125,9 @@ func (g *Gateway) syncLocked() {
 		g.log.snapshots = slices.DeleteFunc(g.log.snapshots, func(s apron.Membership) bool { return s.LogID < g.log.oldest })
 		lost = lost || len(g.log.snapshots) < before
 	}
-	// What the log drops is older than what it keeps, so a membership
-	// record of every member that it keeps still tells who is in the room;
-	// otherwise the gateway appends one (§4.3.3).
+	// Add a membership record of every member when the log has no other
+	// way to tell who is in the room.
 	if (unseen || lost && len(g.log.snapshots) == 0) && len(members) > 0 {
-		// Its log_id is the latest yet, after every message of the
-		// buffer's, so the log's records stay in order, and its lower
-		// bound, the buffer's oldest, never moves back.
 		snapshot := apron.Membership{LogID: g.clock.Next(), RoomID: g.room}
 		for _, member := range members {
 			snapshot.Members = append(snapshot.Members, apron.Member{User: g.recordedLocked(member.User), Joined: true})
@@ -165,8 +135,6 @@ func (g *Gateway) syncLocked() {
 		g.log.snapshots = append(g.log.snapshots, snapshot)
 	}
 	for key := range g.log.replyTo {
-		// Kept until the message has left the buffer, or, for one that
-		// never enters it, been delivered.
 		if id, ok := g.ids.Lookup(key); ok && !present[id] {
 			delete(g.log.replyTo, key)
 		}
@@ -177,8 +145,6 @@ func (g *Gateway) syncLocked() {
 	for _, member := range members {
 		u := g.userLocked(member.User)
 		if old, ok := g.log.known[member.User]; ok {
-			// A patch, which clears what was taken away, such as roles: []
-			// for a member who is no longer an op; nothing if unchanged.
 			g.server.PublishUser(server.UserChange{Before: old, After: u}, nil)
 		}
 		known[member.User] = u
@@ -193,9 +159,7 @@ func (g *Gateway) syncLocked() {
 		g.log.departed = g.log.departed[extra:]
 	}
 	g.log.known = known
-	// A user_id is kept while its user is in the room or the log. One that
-	// goes is never given again, so the server forgets the requests it kept
-	// of it for deduplication (§1.2).
+	// Forget user_ids no longer in the room or the log.
 	for user, id := range g.userIDs {
 		if !referenced[user] {
 			g.server.ForgetUser(id)
@@ -206,7 +170,7 @@ func (g *Gateway) syncLocked() {
 	g.syncTopicLocked()
 }
 
-// classifyLocked records an announcement that is a join or a leave as a
+// classifyLocked records an announcement of a join or a leave as a
 // membership.
 func (g *Gateway) classifyLocked(id apron.LogID, text string, members []*chat.Member) {
 	var user apron.User
@@ -231,7 +195,7 @@ func (g *Gateway) classifyLocked(id apron.LogID, text string, members []*chat.Me
 		}
 	}
 	if user.UserID == "" {
-		return // An announcement of something else, or of someone unknown.
+		return
 	}
 	g.log.memberships[id] = &apron.Membership{LogID: id, RoomID: g.room, Members: []apron.Member{{
 		User: apron.User{UserID: user.UserID, Name: user.Name}, Joined: joined,
@@ -261,9 +225,7 @@ func (g *Gateway) recordLocked(m message.Message, id apron.LogID) (apron.Record,
 	return apron.Record{}, false
 }
 
-// logLocked returns the log as of the last sync: the room's record, the
-// buffer's records, and the gateway's membership records, in log_id order,
-// with its bounds.
+// logLocked returns the log as of the last sync.
 func (g *Gateway) logLocked() server.Log {
 	room := g.roomLocked()
 	records := []apron.Record{{LogID: g.roomLogID, Room: &room}}
@@ -282,8 +244,6 @@ func (g *Gateway) logLocked() server.Log {
 	slices.SortFunc(records, func(a, b apron.Record) int { return cmp.Compare(a.LogID, b.LogID) })
 	log := server.Log{Records: records, Lower: g.roomCreated, Latest: records[len(records)-1].LogID}
 	if g.log.evicted {
-		// The room's record went with the first message the buffer
-		// dropped.
 		log.Lower = g.log.oldest
 	}
 	return log
