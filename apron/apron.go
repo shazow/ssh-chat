@@ -207,7 +207,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 
 	// Delivery starts before the join, which sends the history. If the join
 	// fails, nothing is delivered and the connection stays open for another
-	// auth; once joined, the user's end closes the connection.
+	// auth. Once joined, closing the user closes the connection.
 	joined := make(chan bool, 1)
 	delivered := make(chan struct{})
 	go func() {
@@ -454,9 +454,9 @@ type barrier struct {
 func (b *barrier) To() *message.User { return b.to }
 
 // settle waits for what the room is still sending a member, such as replies
-// to a command. The room sends those from a goroutine each, so they are not
-// ordered: once a barrier sent the same way arrives, the others have most
-// likely arrived too, after a moment's grace.
+// to a command. The room sends each from its own goroutine, so they are not
+// ordered. Once a barrier sent the same way arrives, the others most likely
+// have too, and settle waits settleGrace for any stragglers.
 func (g *Gateway) settle(ctx context.Context, user *message.User) error {
 	b := &barrier{to: user, done: make(chan struct{})}
 	g.host.Send(b)
@@ -521,8 +521,8 @@ func (g *Gateway) flushOthers(ctx context.Context, except *message.User) {
 }
 
 // consume delivers what the room sends a member until it is closed. It
-// queues each message at once, so the room never waits for deliver, which
-// takes g.mu, whose holder may be waiting for the room's lock.
+// queues each message right away so the room never waits on deliver, as
+// deliver takes g.mu and the holder of g.mu may be waiting on the room.
 func (g *Gateway) consume(c *server.Conn, user *message.User) {
 	var mu sync.Mutex
 	var queue []message.Message
@@ -567,9 +567,9 @@ func (g *Gateway) consume(c *server.Conn, user *message.User) {
 	}
 }
 
-// deliver sends a message from the room to a member's connection, which has
-// the records up to log_id last. It sends under g.mu, so that records and
-// user notifications stay in order.
+// deliver sends a message from the room to a member's connection. last is
+// the log_id of the latest record the connection has. It sends under g.mu,
+// so that records and user notifications stay in order.
 func (g *Gateway) deliver(c *server.Conn, user *message.User, last *protocol.LogID, m message.Message) {
 	if b, ok := m.(*barrier); ok {
 		close(b.done)
@@ -595,8 +595,8 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *protocol.Log
 		if id <= *last {
 			return // Delivered already.
 		}
-		// Two messages posted at once can arrive in the other order than
-		// the history has them: send the earlier ones first.
+		// Two messages posted at once can arrive out of history order, so
+		// send any earlier ones first.
 		for _, e := range g.log.entries {
 			if eid, ok := g.ids.Lookup(keyOf(e)); ok && eid > *last && eid < id && due(user, e) {
 				g.liveLocked(c, e, eid)

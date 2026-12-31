@@ -32,8 +32,8 @@ type logState struct {
 	// replyTo has what messages from Apron clients reply to.
 	replyTo map[msgKey]protocol.MessageRef
 
-	// known are the members as clients were last told of them, and
-	// departed those who left since, whose leave may not be announced yet.
+	// known has the members as clients were last told of them. departed
+	// has those who left since, whose leave may not be announced yet.
 	known    map[*message.User]protocol.User
 	departed []protocol.User
 
@@ -50,7 +50,7 @@ func (l *logState) init() {
 	l.known = make(map[*message.User]protocol.User)
 }
 
-// msgKey identifies a message, which the room hands to every member.
+// msgKey identifies a message. The room hands every member the same one.
 type msgKey struct {
 	kind string
 	from *message.User
