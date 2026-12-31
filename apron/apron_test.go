@@ -1251,13 +1251,14 @@ func TestLinkRateLimited(t *testing.T) {
 	if err := postAs("erin"); !errors.Is(err, protocol.ErrRetryAfter) {
 		t.Fatalf("over the link's limit again: %v, want retry_after", err)
 	}
-	// No second notice.
-	ada.say("still here")
-	if line := ada.expect("still here"); strings.Contains(line, "throttled") {
-		t.Errorf("told twice: %q", line)
-	}
+	// No second notice, and other members are unaffected.
 	ben, _ := c.signIn("ben")
 	post(t, ben, "unaffected")
+	for line := ada.expect(""); !strings.Contains(line, "ben: unaffected"); line = ada.expect("") {
+		if strings.Contains(line, "throttled") {
+			t.Fatalf("told twice: %q", line)
+		}
+	}
 }
 
 // A linked server's new users count against its rate limit too, as each
