@@ -32,7 +32,7 @@ type User struct {
 
 	screen    io.WriteCloser
 	closeOnce sync.Once
-	onClose   func() // A virtual user's (NewVirtualUser).
+	onClose   func() // Set by NewVirtualUser.
 
 	mu         sync.Mutex
 	config     UserConfig
@@ -57,9 +57,8 @@ func NewUser(identity Identifier) *User {
 	return &u
 }
 
-// NewVirtualUser returns a member who is sent nothing: what the room sends
-// it is dropped, as for someone elsewhere whom a bridge stands in for.
-// Nothing consumes it, so onClose runs once it is closed, as by /kick.
+// NewVirtualUser returns a user who is sent nothing, such as a user of a
+// linked server. onClose runs once it is closed.
 func NewVirtualUser(identity Identifier, onClose func()) *User {
 	u := NewUser(identity)
 	u.msg = nil
