@@ -515,6 +515,10 @@ func (h *Host) InitCommands(c *chat.Commands) {
 				return errors.New("user not found")
 			}
 
+			if strings.Contains(target.Name(), "@") {
+				return fmt.Errorf("%s is on another server", target.Name())
+			}
+
 			var until time.Duration
 			if len(args) > 1 {
 				until, _ = time.ParseDuration(args[1])

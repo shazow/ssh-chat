@@ -1597,6 +1597,9 @@ func TestLinkKick(t *testing.T) {
 	if bob == nil || !bob.Virtual() {
 		t.Fatalf("bob is %v, want a virtual member", bob)
 	}
+	// It has no address to ban.
+	op.say("/ban bob@mirror.example")
+	op.expect("bob@mirror.example is on another server")
 	op.say("/kick bob@mirror.example")
 	op.expectEach("bob@mirror.example was kicked by op", "bob@mirror.example left")
 	say("back")
