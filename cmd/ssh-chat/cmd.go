@@ -44,7 +44,7 @@ type Options struct {
 	Passphrase string   `long:"unsafe-passphrase" description:"Require an interactive passphrase to connect. Allowlist feature is more secure."`
 
 	ApronBind string   `long:"apron-bind" description:"Host and port, or domain with AutoTLS, to serve apron.chat clients on, such as :8080 or ssh.chat. Any origin may connect."`
-	ApronLink []string `long:"apron-link" description:"Exact address of an apron.chat server to share the room with, path included, such as wss://apron.example/ws; prints the invite to /remote connect there. Changing the value, such as adding #2, revokes the old invite. Repeatable."`
+	ApronLink []string `long:"apron-link" description:"apron.chat server to share the room with, such as wss://apron.example/ws. Add #2 to change its invite."`
 
 	RequirePubkey bool `long:"require-pubkey" description:"Refuse connections that do not present a public key, so every user has a key fingerprint. Any key is accepted. Has no effect with --unsafe-passphrase."`
 }
@@ -94,7 +94,7 @@ func main() {
 		return
 	}
 	if len(options.ApronLink) > 0 && options.ApronBind == "" {
-		fail(9, "--apron-link shares the room served with --apron-bind, which is not set\n")
+		fail(11, "--apron-link requires --apron-bind\n")
 	}
 
 	// Figure out the log level
@@ -119,8 +119,9 @@ func main() {
 	config.ServerVersion = "SSH-2.0-Go ssh-chat"
 	// FIXME: Should we be using config.NoClientAuth = true by default?
 
-	var linkSecret []byte     // what --apron-link's tokens derive from
-	var hostKey ssh.PublicKey // what Apron user_ids mix in
+	// The first identity, which Apron user_ids and link invites derive from.
+	var hostKey ssh.PublicKey
+	var hostKeyPath string
 	for _, privateKeyPath := range options.Identity {
 		if strings.HasPrefix(privateKeyPath, "~/") {
 			user, err := user.Current()
@@ -133,14 +134,9 @@ func main() {
 		if err != nil {
 			fail(3, "Failed to read identity private key: %v\n", err)
 		}
-		if linkSecret == nil {
-			if linkSecret, err = os.ReadFile(privateKeyPath); err != nil {
-				fail(3, "Failed to read identity private key: %v\n", err)
-			}
-		}
 
 		if hostKey == nil {
-			hostKey = signer.PublicKey()
+			hostKey, hostKeyPath = signer.PublicKey(), privateKeyPath
 		}
 		config.AddHostKey(signer)
 		fmt.Printf("Added server identity: %s\n", sshd.Fingerprint(signer.PublicKey()))
@@ -215,9 +211,15 @@ func main() {
 		if err != nil {
 			fail(9, "Invalid --apron-bind %q: %v\n", options.ApronBind, err)
 		}
+		var linkSecret []byte
+		if len(options.ApronLink) > 0 {
+			if linkSecret, err = os.ReadFile(hostKeyPath); err != nil {
+				fail(3, "Failed to read identity private key: %v\n", err)
+			}
+		}
 		links, err := remote.NewTokens(linkSecret, options.ApronLink...)
 		if err != nil {
-			fail(9, "Invalid --apron-link: %v\n", err)
+			fail(12, "Invalid --apron-link: %v\n", err)
 		}
 		gateway := apron.New(apron.Config{Host: host, Auth: auth, Version: Version, Room: bind.room(), Links: links.Mirror, HostKey: hostKey})
 		apronListener, address, err := bind.open()
