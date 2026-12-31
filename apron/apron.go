@@ -491,6 +491,9 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 // run runs a command line as the member typed it, and waits for what it
 // sends the member.
 func (g *Gateway) run(ctx context.Context, s *session, line string) error {
+	if err := checkRate(s, 1); err != nil {
+		return err
+	}
 	if err := g.start(s, line); err != nil {
 		return err
 	}
