@@ -361,8 +361,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	delivered := make(chan struct{})
 	go func() {
 		defer close(delivered)
-		var last apron.LogID
-		user.ConsumeFunc(func(m message.Message) { g.deliver(c, user, &last, m) })
+		g.consume(c, user)
 		if <-joined {
 			c.CloseWithError(errDisconnected)
 		}
@@ -694,6 +693,43 @@ func (g *Gateway) flushOthers(ctx context.Context, except *message.User) {
 		case <-w.conn.Done():
 		case <-ctx.Done():
 			return
+		}
+	}
+}
+
+// consume delivers what the room sends a member until it is closed. It
+// queues each message at once, so the room never waits for deliver, which
+// takes g.mu, whose holder may be waiting for the room's lock.
+func (g *Gateway) consume(c *server.Conn, user *message.User) {
+	var mu sync.Mutex
+	var queue []message.Message
+	ready := make(chan struct{}, 1)
+	closed := make(chan struct{})
+	go func() {
+		user.ConsumeFunc(func(m message.Message) {
+			mu.Lock()
+			queue = append(queue, m)
+			mu.Unlock()
+			select {
+			case ready <- struct{}{}:
+			default:
+			}
+		})
+		close(closed)
+	}()
+	var last apron.LogID
+	for done := false; !done; {
+		select {
+		case <-ready:
+		case <-closed:
+			done = true
+		}
+		mu.Lock()
+		next := queue
+		queue = nil
+		mu.Unlock()
+		for _, m := range next {
+			g.deliver(c, user, &last, m)
 		}
 	}
 }

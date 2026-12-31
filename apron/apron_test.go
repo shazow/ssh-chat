@@ -881,6 +881,31 @@ func TestMessageReachesOthersBeforeItsResult(t *testing.T) {
 	}
 }
 
+// The room never waits for the gateway: it may hold the room's lock while
+// it sends to a member, and the gateway may wait for that lock under its
+// own.
+func TestRoomDoesNotWaitForTheGateway(t *testing.T) {
+	c := newChat(t)
+	c.ssh("alice")
+	ada, _ := c.signIn("ada")
+	alice, _ := c.host.MemberByID("alice")
+	c.gateway.mu.Lock()
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		for i := range 20 {
+			c.host.HandleMsg(message.NewPublicMsg(fmt.Sprintf("line %d", i), alice.User))
+		}
+	}()
+	select {
+	case <-sent:
+	case <-time.After(2 * time.Second):
+		t.Error("the room waited for the gateway")
+	}
+	c.gateway.mu.Unlock()
+	expect(t, ada, said("line 19"))
+}
+
 // The room's goroutines may hand two messages to a member in another order
 // than they entered the history buffer, as when two are posted at once:
 // each adds its message to the buffer and then hands it to the members.
