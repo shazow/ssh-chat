@@ -11,6 +11,9 @@ import (
 	"github.com/shazow/ssh-chat/chat/message"
 )
 
+// historyLimit is the most records in a history page.
+const historyLimit = 200
+
 // userIDLocked returns a user's user_id, giving a new one to a new user.
 func (g *Gateway) userIDLocked(user *message.User) string {
 	if id, ok := g.userIDs[user]; ok {
@@ -128,9 +131,6 @@ func (g *Gateway) RoomSet(_ context.Context, _ *server.Conn, p protocol.RoomSetP
 	}
 	return protocol.Denied("This server has one room, which can't be changed")
 }
-
-// historyLimit is the most records in a history page.
-const historyLimit = 200
 
 func (g *Gateway) History(_ context.Context, _ *server.Conn, p protocol.HistoryParams, reply server.Reply[protocol.HistoryResult]) error {
 	g.mu.Lock()

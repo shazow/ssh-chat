@@ -15,6 +15,9 @@ import (
 	"github.com/shazow/ssh-chat/set"
 )
 
+// maxDeparted is how many members are kept after they leave.
+const maxDeparted = 64
+
 // logState is the room's log as Apron clients see it: the history buffer,
 // with joins and leaves as membership records. Guarded by Gateway.mu.
 type logState struct {
@@ -66,9 +69,6 @@ func keyOf(m message.Message) msgKey {
 	}
 	return k
 }
-
-// maxDeparted is how many members are kept after they leave.
-const maxDeparted = 64
 
 // Announcements of joins and leaves.
 var (
