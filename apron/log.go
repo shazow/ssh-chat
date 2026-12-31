@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/apron-chat/apron-server-go/apron"
+	protocol "github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
 
 	"github.com/shazow/ssh-chat/chat"
@@ -19,32 +19,32 @@ import (
 // with joins and leaves as membership records. Guarded by Gateway.mu.
 type logState struct {
 	entries     []message.Message // The buffer as of the last sync.
-	present     map[apron.LogID]bool
-	memberships map[apron.LogID]*apron.Membership // Joins and leaves.
+	present     map[protocol.LogID]bool
+	memberships map[protocol.LogID]*protocol.Membership // Joins and leaves.
 
 	// snapshots are membership records of every member, which the gateway
 	// adds when the buffer drops joins and leaves.
-	snapshots []apron.Membership
+	snapshots []protocol.Membership
 
 	// replyTo has what messages from Apron clients reply to.
-	replyTo map[msgKey]apron.MessageRef
+	replyTo map[msgKey]protocol.MessageRef
 
 	// known are the members as clients were last told of them, and
 	// departed those who left since, whose leave may not be announced yet.
-	known    map[*message.User]apron.User
-	departed []apron.User
+	known    map[*message.User]protocol.User
+	departed []protocol.User
 
 	// oldest and newest are the log_ids of the buffer's ends. Once the
 	// buffer has dropped a message, evicted is set, and the log starts at
 	// oldest.
-	oldest, newest apron.LogID
+	oldest, newest protocol.LogID
 	evicted        bool
 }
 
 func (l *logState) init() {
-	l.memberships = make(map[apron.LogID]*apron.Membership)
-	l.replyTo = make(map[msgKey]apron.MessageRef)
-	l.known = make(map[*message.User]apron.User)
+	l.memberships = make(map[protocol.LogID]*protocol.Membership)
+	l.replyTo = make(map[msgKey]protocol.MessageRef)
+	l.known = make(map[*message.User]protocol.User)
 }
 
 // msgKey identifies a message, which the room hands to every member.
@@ -82,9 +82,9 @@ var (
 func (g *Gateway) syncLocked() {
 	entries := g.host.HistoryBuffer().Get(math.MaxInt)
 	members := g.roomMembers()
-	present := make(map[apron.LogID]bool, len(entries))
+	present := make(map[protocol.LogID]bool, len(entries))
 	referenced := make(map[*message.User]bool)
-	var oldest, newest apron.LogID
+	var oldest, newest protocol.LogID
 	for i, m := range entries {
 		key := keyOf(m)
 		_, seen := g.ids.Lookup(key)
@@ -122,15 +122,15 @@ func (g *Gateway) syncLocked() {
 	}
 	if g.log.evicted {
 		before := len(g.log.snapshots)
-		g.log.snapshots = slices.DeleteFunc(g.log.snapshots, func(s apron.Membership) bool { return s.LogID < g.log.oldest })
+		g.log.snapshots = slices.DeleteFunc(g.log.snapshots, func(s protocol.Membership) bool { return s.LogID < g.log.oldest })
 		lost = lost || len(g.log.snapshots) < before
 	}
 	// Add a membership record of every member when the log has no other
 	// way to tell who is in the room.
 	if (unseen || lost && len(g.log.snapshots) == 0) && len(members) > 0 {
-		snapshot := apron.Membership{LogID: g.clock.Next(), RoomID: g.room}
+		snapshot := protocol.Membership{LogID: g.clock.Next(), RoomID: g.room}
 		for _, member := range members {
-			snapshot.Members = append(snapshot.Members, apron.Member{User: g.recordedLocked(member.User), Joined: true})
+			snapshot.Members = append(snapshot.Members, protocol.Member{User: g.recordedLocked(member.User), Joined: true})
 		}
 		g.log.snapshots = append(g.log.snapshots, snapshot)
 	}
@@ -141,7 +141,7 @@ func (g *Gateway) syncLocked() {
 	}
 	g.log.entries, g.log.present = entries, present
 
-	known := make(map[*message.User]apron.User, len(members))
+	known := make(map[*message.User]protocol.User, len(members))
 	for _, member := range members {
 		u := g.userLocked(member.User)
 		if old, ok := g.log.known[member.User]; ok {
@@ -172,8 +172,8 @@ func (g *Gateway) syncLocked() {
 
 // classifyLocked records an announcement of a join or a leave as a
 // membership.
-func (g *Gateway) classifyLocked(id apron.LogID, text string, members []*chat.Member) {
-	var user apron.User
+func (g *Gateway) classifyLocked(id protocol.LogID, text string, members []*chat.Member) {
+	var user protocol.User
 	var joined bool
 	if match := joinedRE.FindStringSubmatch(text); match != nil {
 		for _, member := range members {
@@ -197,38 +197,38 @@ func (g *Gateway) classifyLocked(id apron.LogID, text string, members []*chat.Me
 	if user.UserID == "" {
 		return
 	}
-	g.log.memberships[id] = &apron.Membership{LogID: id, RoomID: g.room, Members: []apron.Member{{
-		User: apron.User{UserID: user.UserID, Name: user.Name}, Joined: joined,
+	g.log.memberships[id] = &protocol.Membership{LogID: id, RoomID: g.room, Members: []protocol.Member{{
+		User: protocol.User{UserID: user.UserID, Name: user.Name}, Joined: joined,
 	}}}
 }
 
 // recordLocked returns the record of a message in the log.
-func (g *Gateway) recordLocked(m message.Message, id apron.LogID) (apron.Record, bool) {
-	snapshot := func(from apron.User, body apron.Body, ext apron.Ext) (apron.Record, bool) {
-		return apron.Record{LogID: id, Message: &apron.Message{
+func (g *Gateway) recordLocked(m message.Message, id protocol.LogID) (protocol.Record, bool) {
+	snapshot := func(from protocol.User, body protocol.Body, ext protocol.Ext) (protocol.Record, bool) {
+		return protocol.Record{LogID: id, Message: &protocol.Message{
 			MessageID: id, LogID: id, RoomID: g.room, From: from, Body: body,
 			ReplyTo: g.log.replyTo[keyOf(m)], Ext: ext,
 		}}, true
 	}
 	switch m := m.(type) {
 	case message.PublicMsg:
-		return snapshot(g.recordedLocked(m.From()), apron.Body{Text: m.Body()}, nil)
+		return snapshot(g.recordedLocked(m.From()), protocol.Body{Text: m.Body()}, nil)
 	case *message.EmoteMsg:
-		return snapshot(g.recordedLocked(m.From()), apron.Body{Text: "_" + m.Body() + "_", Format: apron.Markdown},
-			apron.Ext{}.With("ssh-chat", map[string]any{"emote": true}))
+		return snapshot(g.recordedLocked(m.From()), protocol.Body{Text: "_" + m.Body() + "_", Format: protocol.Markdown},
+			protocol.Ext{}.With("ssh-chat", map[string]any{"emote": true}))
 	case *message.AnnounceMsg:
 		if membership := g.log.memberships[id]; membership != nil {
-			return apron.Record{LogID: id, Membership: membership}, true
+			return protocol.Record{LogID: id, Membership: membership}, true
 		}
-		return snapshot(apron.RoomIdentity, apron.Body{Text: plain(m.Body())}, nil)
+		return snapshot(protocol.RoomIdentity, protocol.Body{Text: plain(m.Body())}, nil)
 	}
-	return apron.Record{}, false
+	return protocol.Record{}, false
 }
 
 // logLocked returns the log as of the last sync.
 func (g *Gateway) logLocked() server.Log {
 	room := g.roomLocked()
-	records := []apron.Record{{LogID: g.roomLogID, Room: &room}}
+	records := []protocol.Record{{LogID: g.roomLogID, Room: &room}}
 	for _, m := range g.log.entries {
 		id, ok := g.ids.Lookup(keyOf(m))
 		if !ok {
@@ -239,9 +239,9 @@ func (g *Gateway) logLocked() server.Log {
 		}
 	}
 	for i := range g.log.snapshots {
-		records = append(records, apron.Record{LogID: g.log.snapshots[i].LogID, Membership: &g.log.snapshots[i]})
+		records = append(records, protocol.Record{LogID: g.log.snapshots[i].LogID, Membership: &g.log.snapshots[i]})
 	}
-	slices.SortFunc(records, func(a, b apron.Record) int { return cmp.Compare(a.LogID, b.LogID) })
+	slices.SortFunc(records, func(a, b protocol.Record) int { return cmp.Compare(a.LogID, b.LogID) })
 	log := server.Log{Records: records, Lower: g.roomCreated, Latest: records[len(records)-1].LogID}
 	if g.log.evicted {
 		log.Lower = g.log.oldest

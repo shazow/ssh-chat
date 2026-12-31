@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/apron-chat/apron-server-go/apron"
+	protocol "github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 
@@ -67,7 +67,7 @@ func (g *Gateway) before(_ context.Context, call *commands.Call) error {
 	s, _ := call.Conn.Data().(*session)
 	text := strings.TrimSpace(g.withNames(call.Params.Body))
 	if strings.ContainsAny(text, "\r\n") {
-		return apron.InvalidParams("A command is one line")
+		return protocol.InvalidParams("A command is one line")
 	}
 	if err := checkLine(text); err != nil {
 		return err
