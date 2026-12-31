@@ -305,7 +305,7 @@ func TestCommandsAndPrivateMessages(t *testing.T) {
 	}
 
 	// Too much input is refused, as over SSH.
-	long := strings.Repeat("x", maxInputLength+1)
+	long := strings.Repeat("x", sshchat.MaxInputLength+1)
 	if _, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: long}}); !errors.Is(err, protocol.ErrTooLarge) {
 		t.Fatalf("long line: %v", err)
 	}
@@ -1010,7 +1010,7 @@ func TestCommandList(t *testing.T) {
 	run(t, bea, "/kick ada")
 	expect(t, bea, said("must be op"))
 
-	if _, err := ada.Command(within(t), "", "/msg op "+strings.Repeat("x", maxInputLength)); !errors.Is(err, protocol.ErrTooLarge) {
+	if _, err := ada.Command(within(t), "", "/msg op "+strings.Repeat("x", sshchat.MaxInputLength)); !errors.Is(err, protocol.ErrTooLarge) {
 		t.Fatalf("long command: %v", err)
 	}
 	if _, err := ada.Command(within(t), "elsewhere", "/names"); !errors.Is(err, protocol.ErrInvalidParams) {
@@ -1080,7 +1080,7 @@ func TestMessagePostedWholeOrRefused(t *testing.T) {
 	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(3, time.Minute) }
 	ada, you := c.signIn("ada")
 	bob := c.ssh("bob")
-	long := strings.Repeat("x", maxInputLength+1)
+	long := strings.Repeat("x", sshchat.MaxInputLength+1)
 	if _, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: "first\n" + long}}); !errors.Is(err, protocol.ErrTooLarge) {
 		t.Fatalf("a message with a line too long: %v", err)
 	}
