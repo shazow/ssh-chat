@@ -1673,6 +1673,19 @@ func TestLinkKick(t *testing.T) {
 	op.expectEach("@mirror.example was kicked by op", "bob@mirror.example left")
 }
 
+// An SSH user whom an op gives the symbol '@' is not a linked server's.
+func TestSymbolIsNotALink(t *testing.T) {
+	c := newChat(t)
+	op := c.sshOp("op")
+	alice := c.ssh("alice")
+	op.say("/rename alice alice @")
+	alice.expect(`Assigned symbol "@"`)
+	op.say("/msg alice hi")
+	alice.expect("[PM from op] hi")
+	op.say("/ban alice")
+	op.expect("alice was banned by op")
+}
+
 // A linked server's user who comes back keeps its user_id, and the server
 // keeps its requests for deduplication.
 func TestLinkUserComesBack(t *testing.T) {
