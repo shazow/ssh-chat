@@ -1673,6 +1673,20 @@ func TestLinkKick(t *testing.T) {
 	op.expectEach("@mirror.example was kicked by op", "bob@mirror.example left")
 }
 
+// An op can't rename a linked server's user, whose name ends with its host.
+func TestLinkRename(t *testing.T) {
+	c := newChat(t)
+	op := c.sshOp("op")
+	link := aprontest.Connect(t, c.gateway.server)
+	if _, err := link.Auth(within(t), protocol.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": "hello"}, "ext": map[string]any{"remote": map[string]string{"user_id": "bob"}}})
+	op.expect("bob@mirror.example: hello")
+	op.say("/rename bob@mirror.example bob")
+	op.expect("bob@mirror.example is on another server")
+}
+
 // An SSH user whom an op gives the symbol '@' is not a linked server's.
 func TestSymbolIsNotALink(t *testing.T) {
 	c := newChat(t)

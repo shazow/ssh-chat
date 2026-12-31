@@ -681,6 +681,9 @@ func (h *Host) InitCommands(c *chat.Commands) {
 			if !ok {
 				return errors.New("user not found")
 			}
+			if linked(member.User) {
+				return fmt.Errorf("%s is on another server", member.Name())
+			}
 
 			symbolSet := false
 			if len(args) == 3 {
