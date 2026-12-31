@@ -27,9 +27,7 @@ func stripPrompt(s string) string {
 	if endPos := strings.Index(s, "\x1b[K-> "); endPos > 0 {
 		return s[endPos+6:]
 	}
-	// Before "] ", which a system message may hold, as the /allowlist usage
-	// does ("import [AGE] | ..."): one sent with no prompt drawn before it
-	// starts with "-> ".
+	// Check "-> " first, as a system message may hold "] ".
 	if strings.HasPrefix(s, "-> ") {
 		return s[3:]
 	}
@@ -121,8 +119,7 @@ func TestHostNameCollision(t *testing.T) {
 	}
 	go host.Serve()
 
-	// The test alone takes the joins, in order: a client may be ready
-	// before the server has joined its user.
+	// Take the joins in order, as a client may be ready before its join.
 	joined := func() string {
 		t.Helper()
 		select {
@@ -225,8 +222,7 @@ func TestHostAllowlistCommand(t *testing.T) {
 	go sshd.ConnectShellWithKey(s.Addr().String(), "bar", clientKey, func(r io.Reader, w io.WriteCloser) error {
 		close(barReady)
 		<-kickSignal
-		// The kick reaches this client after the room hears of it: wait
-		// for the server to close the connection before writing.
+		// Wait for the kick to close the connection.
 		_, _ = io.Copy(io.Discard, r)
 		n, err := w.Write([]byte("alive and well"))
 		if n != 0 || err == nil {
@@ -238,8 +234,7 @@ func TestHostAllowlistCommand(t *testing.T) {
 	sshd.ConnectShell(s.Addr().String(), "foo", func(r io.Reader, w io.WriteCloser) error {
 		<-users
 		<-users
-		// bar's client is connected, and waits for kickSignal, before the
-		// reverification kicks it.
+		// Wait for bar to connect before kicking it.
 		<-barReady
 		m, ok := host.MemberByID("foo")
 		if !ok {
@@ -386,9 +381,7 @@ func TestHostKick(t *testing.T) {
 			scanner.Scan() // Connected message
 
 			w.Write([]byte("/kick bar\r\n"))
-			// The kick result comes within the next three lines, with
-			// the prompt and bar leaving, whose order depends on when
-			// the prompt is drawn.
+			// The kick result is in the next three lines, in any order.
 			const expected = " * bar was kicked by quux.\r"
 			var got []string
 			for len(got) < 3 && scanner.Scan() {
@@ -414,8 +407,7 @@ func TestHostKick(t *testing.T) {
 
 			<-kicked
 
-			// The kick is announced before the server closes the
-			// connection: read to its end before writing.
+			// Read until the kick closes the connection.
 			for scanner.Scan() {
 			}
 			if err := scanner.Err(); err != nil {

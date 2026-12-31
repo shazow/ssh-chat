@@ -13,15 +13,14 @@ import (
 	"golang.org/x/crypto/acme/autocert"
 )
 
-// apronBind is where --apron-bind serves the chat over Apron, at the root.
+// apronBind is where --apron-bind serves apron.chat clients.
 type apronBind struct {
 	listen string // Address to listen on.
 	domain string // Domain to get a TLS certificate for, if any.
 }
 
-// parseApronBind reads --apron-bind: a host and port, such as
-// 127.0.0.1:8080, serves ws; a domain, such as ssh.chat or wss://ssh.chat,
-// serves wss on port 443.
+// parseApronBind parses a host and port, such as 127.0.0.1:8080, to serve
+// ws on, or a domain, such as ssh.chat, to serve wss on port 443.
 func parseApronBind(bind string) (apronBind, error) {
 	if domain, ok := strings.CutPrefix(bind, "wss://"); ok {
 		bind = strings.TrimSuffix(domain, "/")
@@ -34,9 +33,7 @@ func parseApronBind(bind string) (apronBind, error) {
 	return apronBind{listen: ":443", domain: bind}, nil
 }
 
-// room is the room_id of the chat: its domain, such as ssh.chat, or the
-// host of a host and port, such as chat.example:8080, when it is one, and
-// else apron.DefaultRoom.
+// room returns the room_id: the domain or host name, or apron.DefaultRoom.
 func (b apronBind) room() string {
 	if b.domain != "" {
 		return b.domain
@@ -47,9 +44,7 @@ func (b apronBind) room() string {
 	return apron.DefaultRoom
 }
 
-// open opens b's listener, and prints where it serves. With a domain, it
-// serves TLS with certificates from Let's Encrypt, which it answers for on
-// the same port (TLS-ALPN-01) and caches in the user's cache directory.
+// open listens, with TLS from Let's Encrypt for a domain, and prints where.
 func (b apronBind) open() (net.Listener, error) {
 	l, err := net.Listen("tcp", b.listen)
 	if err != nil {
@@ -78,8 +73,7 @@ func (b apronBind) open() (net.Listener, error) {
 	return tls.NewListener(l, m.TLSConfig()), nil
 }
 
-// printApron prints where it serves apron.chat clients, and the page
-// browsers open, which redirects to link.apron.chat.
+// printApron prints the address for apron.chat clients, and for browsers.
 func printApron(address, web string) {
 	fmt.Printf("Listening for apron.chat on %s\n", address)
 	fmt.Printf("Serving %s with a redirect to %s\n", web, protocol.Link{Server: address}.URL(protocol.LinkPage))

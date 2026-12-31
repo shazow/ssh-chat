@@ -169,8 +169,7 @@ func (u *User) Consume() {
 }
 
 // ConsumeFunc is like Consume, but hands each message to handle instead of
-// rendering it to a screen, for users connected by something other than a
-// terminal. It returns once the user is closed.
+// a screen, until the user is closed.
 func (u *User) ConsumeFunc(handle func(Message)) {
 	for {
 		select {
