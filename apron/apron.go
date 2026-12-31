@@ -60,6 +60,10 @@ const (
 	// throttled.
 	throttleNotice = time.Minute
 
+	// maxLinkUsers is how many users of one linked server may be in the
+	// room.
+	maxLinkUsers = 1000
+
 	// maxMentions is how many users a message may mention, as aprond allows.
 	maxMentions = 256
 )
@@ -316,6 +320,9 @@ func (g *Gateway) checkSignIn(addr net.Addr) error {
 // taken, and delivers what the room sends it.
 func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (*message.User, error) {
 	at := conn.at()
+	if conn.remoteUser() && g.linkUsers(at) >= maxLinkUsers {
+		return nil, protocol.Denied(fmt.Sprintf("A linked server may have at most %d users in the room", maxLinkUsers))
+	}
 	if at != "" {
 		// Each join is announced, so it counts against the link's rate limit.
 		// A new user refused for it is tried again without its name, which
@@ -392,6 +399,20 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 		return nil, err
 	}
 	return user, nil
+}
+
+// linkUsers returns how many users of the link to "@host" at are in the
+// room.
+func (g *Gateway) linkUsers(at string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := 0
+	for user, c := range g.members {
+		if s, _ := c.Data().(*session); user.Virtual() && s.at == at {
+			n++
+		}
+	}
+	return n
 }
 
 // guest returns a new guest name.
