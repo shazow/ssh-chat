@@ -505,8 +505,7 @@ func TestRoomNamesPrefix(t *testing.T) {
 	}
 }
 
-// A name the server assigns may have '@', such as a user of another
-// server's, which commands take as it is; a user cannot choose one.
+// Commands take a name with '@', which only the server assigns, as it is.
 func TestServerAssignedName(t *testing.T) {
 	var buffer []byte
 
