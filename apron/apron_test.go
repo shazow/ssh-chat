@@ -1225,14 +1225,10 @@ func TestRateLimited(t *testing.T) {
 func TestLinkRateLimited(t *testing.T) {
 	c := newChat(t)
 	ada := c.ssh("ada")
-	link := aprontest.Connect(t, c.gateway.server)
-	if _, err := link.Auth(within(t), protocol.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
-		t.Fatal(err)
-	}
+	link := c.link()
 	postAs := func(user string) error {
 		_, err := aprontest.Call[protocol.MessageResult](within(t), link, "message", map[string]any{
-			"room_id": DefaultRoom, "body": map[string]string{"text": "one\ntwo\nthree"},
-			"ext": map[string]any{"remote": map[string]string{"user_id": user}},
+			"room_id": DefaultRoom, "body": map[string]string{"text": "one\ntwo\nthree"}, "ext": as(user),
 		})
 		return err
 	}
@@ -1265,17 +1261,13 @@ func TestLinkRateLimited(t *testing.T) {
 // join is announced.
 func TestLinkJoinsRateLimited(t *testing.T) {
 	c := newChat(t)
-	link := aprontest.Connect(t, c.gateway.server)
-	if _, err := link.Auth(within(t), protocol.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
-		t.Fatal(err)
-	}
+	link := c.link()
 	var err error
 	for i := 0; err == nil; i++ {
 		if i == 20 {
 			t.Fatal("twenty users joined at once")
 		}
-		as := map[string]any{"remote": map[string]string{"user_id": fmt.Sprint("user", i)}}
-		_, err = aprontest.Call[protocol.CurrentUser](within(t), link, "me", map[string]any{"ext": as})
+		_, err = aprontest.Call[protocol.CurrentUser](within(t), link, "me", map[string]any{"ext": as(fmt.Sprint("user", i))})
 	}
 	if !errors.Is(err, protocol.ErrRetryAfter) {
 		t.Fatalf("over the link's limit: %v, want retry_after", err)
@@ -1287,11 +1279,7 @@ func TestLinkJoinsRateLimited(t *testing.T) {
 // refused.
 func TestLinkInputChecked(t *testing.T) {
 	c := newChat(t)
-	link := aprontest.Connect(t, c.gateway.server)
-	if _, err := link.Auth(within(t), protocol.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
-		t.Fatal(err)
-	}
-	as := func(user string) map[string]any { return map[string]any{"remote": map[string]string{"user_id": user}} }
+	link := c.link()
 	say := func(user, text string) error {
 		_, err := aprontest.Call[protocol.MessageResult](within(t), link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": text}, "ext": as(user)})
 		return err
@@ -1557,21 +1545,17 @@ func TestMentions(t *testing.T) {
 	check(record("second"), "@"+aliceID+" second", aliceID)
 
 	// A remote author's mentions are as its server writes them.
-	link := aprontest.Connect(t, c.gateway.server)
-	if _, err := link.Auth(within(t), protocol.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
-		t.Fatal(err)
-	}
-	as := func(user, text string, mentions ...string) {
+	link := c.link()
+	sayAs := func(user, text string, mentions ...string) {
 		t.Helper()
 		call[protocol.MessageResult](t, link, "message", map[string]any{
-			"room_id": DefaultRoom, "body": map[string]any{"text": text, "mentions": mentions},
-			"ext": map[string]any{"remote": map[string]string{"user_id": user}},
+			"room_id": DefaultRoom, "body": map[string]any{"text": text, "mentions": mentions}, "ext": as(user),
 		})
 	}
-	as("carol", "here")
+	sayAs("carol", "here")
 	alice.expect("carol@mirror.example: here")
 	text := "@" + aliceID + "@chat.example and @carol, hi"
-	as("bob", text, aliceID, "carol@mirror.example")
+	sayAs("bob", text, aliceID, "carol@mirror.example")
 	alice.expect("bob@mirror.example: alice and carol@mirror.example, hi")
 	check(record(", hi"), text, aliceID, "carol@mirror.example")
 
@@ -1602,13 +1586,10 @@ func TestMentions(t *testing.T) {
 func TestDroppedMessageKeepsNothing(t *testing.T) {
 	c := newChat(t)
 	op := c.sshOp("op")
-	link := aprontest.Connect(t, c.gateway.server)
-	if _, err := link.Auth(within(t), protocol.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
-		t.Fatal(err)
-	}
+	link := c.link()
 	say := func(text string) {
 		t.Helper()
-		call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": text}, "ext": map[string]any{"remote": map[string]string{"user_id": "bob"}}})
+		call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": text}, "ext": as("bob")})
 	}
 	say("hello")
 	op.expect("bob@mirror.example: hello")
@@ -1646,6 +1627,21 @@ func TestBrowserGoesToLinkPage(t *testing.T) {
 	}
 }
 
+// link signs in a link of testMirror.
+func (c *testChat) link() *aprontest.Client {
+	c.t.Helper()
+	link := aprontest.Connect(c.t, c.gateway.server)
+	if _, err := link.Auth(within(c.t), protocol.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
+		c.t.Fatal(err)
+	}
+	return link
+}
+
+// as returns the ext of a link's request that acts as the mirror's user.
+func as(user string) map[string]any {
+	return map[string]any{"remote": map[string]string{"user_id": user}}
+}
+
 // testMirror is the linked server of newChat's gateway, whose token is
 // "secret".
 const testMirror = "wss://mirror.example"
@@ -1666,9 +1662,8 @@ func TestLink(t *testing.T) {
 		t.Fatalf("the link's room_list: %+v", listed)
 	}
 
-	actAs := map[string]any{"remote": map[string]string{"user_id": "bob"}}
-	call[protocol.CurrentUser](t, link, "me", map[string]any{"name": "bob", "ext": actAs})
-	call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": "hello from the mirror"}, "ext": actAs})
+	call[protocol.CurrentUser](t, link, "me", map[string]any{"name": "bob", "ext": as("bob")})
+	call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": "hello from the mirror"}, "ext": as("bob")})
 	// SSH users see the name with "@host"; Apron clients see the name and
 	// ext.remote.
 	ada.expect("bob@mirror.example: hello from the mirror")
@@ -1704,12 +1699,12 @@ func TestLink(t *testing.T) {
 
 	// A rename keeps "@host", and private messages don't reach remote
 	// users.
-	call[protocol.CurrentUser](t, link, "me", map[string]any{"name": "robert", "ext": actAs})
+	call[protocol.CurrentUser](t, link, "me", map[string]any{"name": "robert", "ext": as("bob")})
 	ada.expect("bob@mirror.example is now known as robert@mirror.example")
 	ada.say("/msg robert@mirror.example psst")
 	ada.expect("robert@mirror.example is on another server")
 
-	call[protocol.OK](t, link, "room_leave", map[string]any{"room_id": DefaultRoom, "ext": actAs})
+	call[protocol.OK](t, link, "room_leave", map[string]any{"room_id": DefaultRoom, "ext": as("bob")})
 	ada.expect("robert@mirror.example left")
 }
 
@@ -1718,13 +1713,10 @@ func TestLink(t *testing.T) {
 func TestLinkKick(t *testing.T) {
 	c := newChat(t)
 	op := c.sshOp("op")
-	link := aprontest.Connect(t, c.gateway.server)
-	if _, err := link.Auth(within(t), protocol.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
-		t.Fatal(err)
-	}
+	link := c.link()
 	say := func(text string) {
 		t.Helper()
-		call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": text}, "ext": map[string]any{"remote": map[string]string{"user_id": "bob"}}})
+		call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": text}, "ext": as("bob")})
 	}
 	say("hello")
 	op.expectEach("bob@mirror.example joined", "bob@mirror.example: hello")
@@ -1751,11 +1743,8 @@ func TestLinkKick(t *testing.T) {
 func TestLinkRename(t *testing.T) {
 	c := newChat(t)
 	op := c.sshOp("op")
-	link := aprontest.Connect(t, c.gateway.server)
-	if _, err := link.Auth(within(t), protocol.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
-		t.Fatal(err)
-	}
-	call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": "hello"}, "ext": map[string]any{"remote": map[string]string{"user_id": "bob"}}})
+	link := c.link()
+	call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": "hello"}, "ext": as("bob")})
 	op.expect("bob@mirror.example: hello")
 	op.say("/rename bob@mirror.example bob")
 	op.expect("bob@mirror.example is on another server")
@@ -1779,11 +1768,7 @@ func TestSymbolIsNotALink(t *testing.T) {
 func TestLinkUserComesBack(t *testing.T) {
 	c := newChat(t)
 	op := c.sshOp("op")
-	link := aprontest.Connect(t, c.gateway.server)
-	if _, err := link.Auth(within(t), protocol.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
-		t.Fatal(err)
-	}
-	as := func(user string) map[string]any { return map[string]any{"remote": map[string]string{"user_id": user}} }
+	link := c.link()
 	call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": "hello"}, "ext": as("bob")})
 	op.expectEach("bob@mirror.example joined", "bob@mirror.example: hello")
 	call[protocol.OK](t, link, "room_leave", map[string]any{"room_id": DefaultRoom, "ext": as("bob")})
