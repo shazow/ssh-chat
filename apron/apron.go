@@ -56,6 +56,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
@@ -449,7 +450,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 	// posted whole or refused; it counts once against the member's rate,
 	// as the one request it is, whatever lines it has.
 	for _, line := range lines {
-		if err := checkLength(line); err != nil {
+		if err := checkLine(line); err != nil {
 			return err
 		}
 	}
@@ -547,16 +548,20 @@ func (g *Gateway) Me(ctx context.Context, c *server.Conn, p apron.MeParams, repl
 
 // check applies ssh-chat's limits on input.
 func (g *Gateway) check(s *session, line string) error {
-	if err := checkLength(line); err != nil {
+	if err := checkLine(line); err != nil {
 		return err
 	}
 	return checkRate(s)
 }
 
-// checkLength refuses a line longer than ssh-chat takes.
-func checkLength(line string) error {
+// checkLine refuses a line longer than ssh-chat takes, or with control
+// characters, which SSH users' terminals would act on.
+func checkLine(line string) error {
 	if len(line) > maxInputLength {
 		return apron.TooLarge(fmt.Sprintf("A line is at most %d bytes", maxInputLength))
+	}
+	if strings.ContainsFunc(line, unicode.IsControl) {
+		return apron.InvalidParams("A line can't have control characters")
 	}
 	return nil
 }
