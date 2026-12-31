@@ -53,6 +53,10 @@ const (
 	// signInWindow, as each sign-in announces a join.
 	maxSignIns   = 10
 	signInWindow = time.Minute
+
+	// throttleNotice is how often the room is told that a link is
+	// throttled.
+	throttleNotice = time.Minute
 )
 
 // Config of a Gateway.
@@ -90,13 +94,6 @@ type Gateway struct {
 	topic       string
 	links       []string
 
-	// A linked server's users share a rate limit, so that one link can't
-	// flood the room. The room is told when a link is throttled, at most
-	// once a throttleNotice. Both are by "@host" (session.at).
-	linkLimiter func() rateio.Limiter
-	linkLimits  map[string]rateio.Limiter
-	throttled   map[string]time.Time
-
 	mu      sync.Mutex
 	userIDs map[*message.User]string
 	users   map[string]*message.User
@@ -104,6 +101,12 @@ type Gateway struct {
 	members map[*message.User]*server.Conn // Apron members.
 	guests  int
 	log     logState
+
+	// A linked server's users share a rate limit, so that one link can't
+	// flood the room. The room is told when a link is throttled, at most
+	// once a throttleNotice. Both are by "@host" (session.at).
+	linkLimits map[string]rateio.Limiter
+	throttled  map[string]time.Time
 
 	// signIns counts guests' sign-ins by address since signInsSince.
 	signIns      map[string]int
@@ -113,17 +116,15 @@ type Gateway struct {
 // New returns a Gateway that joins Apron clients to the host's room.
 func New(config Config) *Gateway {
 	g := &Gateway{
-		host:    config.Host,
-		auth:    config.Auth,
-		version: config.Version,
-		userIDs: make(map[*message.User]string),
-		users:   make(map[string]*message.User),
-		exts:    make(map[*message.User]protocol.Ext),
-		members: make(map[*message.User]*server.Conn),
-		// A link carries many people: five members' worth.
-		linkLimiter: func() rateio.Limiter { return rateio.NewSimpleLimiter(15, 3*time.Second) },
-		linkLimits:  make(map[string]rateio.Limiter),
-		throttled:   make(map[string]time.Time),
+		host:       config.Host,
+		auth:       config.Auth,
+		version:    config.Version,
+		userIDs:    make(map[*message.User]string),
+		users:      make(map[string]*message.User),
+		exts:       make(map[*message.User]protocol.Ext),
+		members:    make(map[*message.User]*server.Conn),
+		linkLimits: make(map[string]rateio.Limiter),
+		throttled:  make(map[string]time.Time),
 	}
 	if config.HostKey != nil {
 		g.hostKey = config.HostKey.Marshal()
@@ -589,7 +590,8 @@ func (g *Gateway) checkRate(s *session, lines int) error {
 	g.mu.Lock()
 	limit := g.linkLimits[s.at]
 	if limit == nil {
-		limit = g.linkLimiter()
+		// A link carries many people: five members' worth.
+		limit = rateio.NewSimpleLimiter(15, time.Second*3)
 		g.linkLimits[s.at] = limit
 	}
 	err := limit.Count(lines)
@@ -607,8 +609,6 @@ func (g *Gateway) checkRate(s *session, lines int) error {
 	}
 	return protocol.RetryAfter("Rate limiting is in effect for "+server, 3*time.Second)
 }
-
-const throttleNotice = time.Minute
 
 // withNames returns the text of a body from a member as SSH users read it.
 func (g *Gateway) withNames(s *session, body protocol.Body) string {

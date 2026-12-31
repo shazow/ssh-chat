@@ -25,7 +25,6 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/coder/websocket"
-	"github.com/shazow/rateio"
 	"golang.org/x/crypto/ssh"
 
 	sshchat "github.com/shazow/ssh-chat"
@@ -68,7 +67,6 @@ func newChatWith(t *testing.T, key ssh.Signer) *testChat {
 		Host: host, Auth: auth, Version: "test", HostKey: key.PublicKey(),
 		Links: func(_ context.Context, token string) (string, bool) { return testMirror, token == "secret" },
 	})
-	gateway.linkLimiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(100, time.Second) }
 	web := httptest.NewServer(gateway.Handler())
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1178,7 +1176,6 @@ func TestRateLimited(t *testing.T) {
 // when it is throttled.
 func TestLinkRateLimited(t *testing.T) {
 	c := newChat(t)
-	c.gateway.linkLimiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(2, time.Minute) }
 	ada := c.ssh("ada")
 	link := aprontest.Connect(t, c.gateway.server)
 	if _, err := link.Auth(within(t), protocol.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
@@ -1186,18 +1183,20 @@ func TestLinkRateLimited(t *testing.T) {
 	}
 	postAs := func(user string) error {
 		_, err := aprontest.Call[protocol.MessageResult](within(t), link, "message", map[string]any{
-			"room_id": DefaultRoom, "body": map[string]string{"text": "hi from " + user},
+			"room_id": DefaultRoom, "body": map[string]string{"text": "one\ntwo\nthree"},
 			"ext": map[string]any{"remote": map[string]string{"user_id": user}},
 		})
 		return err
 	}
-	for _, user := range []string{"bob", "carol"} {
-		if err := postAs(user); err != nil {
-			t.Fatalf("%s: %v", user, err)
+	// Each user is within their own rate, but the link's is five members'.
+	var err error
+	for i := 0; err == nil; i++ {
+		if i == 6 {
+			t.Fatalf("six users posted three lines each")
 		}
+		err = postAs(fmt.Sprint("user", i))
 	}
-	// A third name is the same link, over its rate.
-	if err := postAs("dave"); !errors.Is(err, protocol.ErrRetryAfter) {
+	if !errors.Is(err, protocol.ErrRetryAfter) {
 		t.Fatalf("over the link's limit: %v, want retry_after", err)
 	}
 	ada.expect("Messages from mirror.example are being throttled")
@@ -1214,11 +1213,10 @@ func TestLinkRateLimited(t *testing.T) {
 }
 
 // A linked server's users' input is checked as anyone's: their renames and
-// each line count against the rate limits, and control characters are
+// each line count against the rate limit, and control characters are
 // refused.
 func TestLinkInputChecked(t *testing.T) {
 	c := newChat(t)
-	c.gateway.linkLimiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(3, time.Minute) }
 	link := aprontest.Connect(t, c.gateway.server)
 	if _, err := link.Auth(within(t), protocol.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
 		t.Fatal(err)
@@ -1243,9 +1241,6 @@ func TestLinkInputChecked(t *testing.T) {
 	}
 	if err := rename("bob", "bob3"); !errors.Is(err, protocol.ErrRetryAfter) {
 		t.Fatalf("a fourth line at a rate of three: %v", err)
-	}
-	if err := say("carol", "a\nb"); !errors.Is(err, protocol.ErrRetryAfter) {
-		t.Fatalf("five lines at the link's rate of three: %v", err)
 	}
 }
 
