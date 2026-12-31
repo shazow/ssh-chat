@@ -351,8 +351,10 @@ func TestOpsAndPolicy(t *testing.T) {
 	post(t, ada, "can anyone hear me")
 	expect(t, ada, said("can anyone hear me"))
 	op.say("marker")
-	if line := bob.expect("op: "); !strings.Contains(line, "marker") {
-		t.Fatalf("bob saw a muted member's message: %q", line)
+	for line := bob.expect(""); !strings.Contains(line, "marker"); line = bob.expect("") {
+		if strings.Contains(line, "can anyone hear me") {
+			t.Fatalf("bob saw a muted member's message: %q", line)
+		}
 	}
 
 	// Kicked: the connection closes with an error.
