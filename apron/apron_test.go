@@ -1212,6 +1212,27 @@ func TestLinkRateLimited(t *testing.T) {
 	post(t, ben, "unaffected")
 }
 
+// A linked server's new users count against its rate limit too, as each
+// join is announced.
+func TestLinkJoinsRateLimited(t *testing.T) {
+	c := newChat(t)
+	link := aprontest.Connect(t, c.gateway.server)
+	if _, err := link.Auth(within(t), protocol.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	for i := 0; err == nil; i++ {
+		if i == 20 {
+			t.Fatal("twenty users joined at once")
+		}
+		as := map[string]any{"remote": map[string]string{"user_id": fmt.Sprint("user", i)}}
+		_, err = aprontest.Call[protocol.CurrentUser](within(t), link, "me", map[string]any{"ext": as})
+	}
+	if !errors.Is(err, protocol.ErrRetryAfter) {
+		t.Fatalf("over the link's limit: %v, want retry_after", err)
+	}
+}
+
 // A linked server's users' input is checked as anyone's: their renames and
 // each line count against the rate limit, and control characters are
 // refused.

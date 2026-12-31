@@ -292,6 +292,13 @@ func (g *Gateway) checkSignIn(addr net.Addr) error {
 // admit joins a connection's user to the room, as a guest if its name is
 // taken, and delivers what the room sends it.
 func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (*message.User, error) {
+	at := conn.at()
+	if at != "" {
+		// Each join is announced, so it counts against the link's rate limit.
+		if err := g.checkLink(at, 1); err != nil {
+			return nil, err
+		}
+	}
 	id := sshchat.NewIdentity(conn)
 	user := message.NewUser(id)
 	if conn.remoteUser() {
@@ -301,7 +308,6 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	cfg := user.Config()
 	cfg.Theme = nil // Text goes out unrendered.
 	user.SetConfig(cfg)
-	at := conn.at()
 	switch {
 	case at != "":
 		// Only the server gives a name with '@', so nobody else can take a
@@ -587,23 +593,29 @@ func (g *Gateway) checkRate(s *session, lines int) error {
 	if s.at == "" {
 		return nil
 	}
+	return g.checkLink(s.at, lines)
+}
+
+// checkLink counts lines, or joins, against the rate limit of the link to
+// "@host" at.
+func (g *Gateway) checkLink(at string, n int) error {
 	g.mu.Lock()
-	limit := g.linkLimits[s.at]
+	limit := g.linkLimits[at]
 	if limit == nil {
 		// A link carries many people: five members' worth.
 		limit = rateio.NewSimpleLimiter(15, time.Second*3)
-		g.linkLimits[s.at] = limit
+		g.linkLimits[at] = limit
 	}
-	err := limit.Count(lines)
-	tell := err != nil && time.Since(g.throttled[s.at]) >= throttleNotice
+	err := limit.Count(n)
+	tell := err != nil && time.Since(g.throttled[at]) >= throttleNotice
 	if tell {
-		g.throttled[s.at] = time.Now()
+		g.throttled[at] = time.Now()
 	}
 	g.mu.Unlock()
 	if err == nil {
 		return nil
 	}
-	server := strings.TrimPrefix(s.at, "@")
+	server := strings.TrimPrefix(at, "@")
 	if tell {
 		g.host.Send(message.NewAnnounceMsg(fmt.Sprintf("Messages from %s are being throttled: it is sending too many.", server)))
 	}
