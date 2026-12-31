@@ -447,14 +447,14 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p apron.MessagePa
 		return apron.InvalidParams("A new message needs text")
 	}
 	// Every line is checked before any is posted, so that a message is
-	// posted whole or refused; it counts once against the member's rate,
-	// as the one request it is, whatever lines it has.
+	// posted whole or refused; each counts against the member's rate, as
+	// over SSH.
 	for _, line := range lines {
 		if err := checkLine(line); err != nil {
 			return err
 		}
 	}
-	if err := checkRate(s); err != nil {
+	if err := checkRate(s, len(lines)); err != nil {
 		return err
 	}
 	var posted []message.PublicMsg
@@ -551,7 +551,7 @@ func (g *Gateway) check(s *session, line string) error {
 	if err := checkLine(line); err != nil {
 		return err
 	}
-	return checkRate(s)
+	return checkRate(s, 1)
 }
 
 // checkLine refuses a line longer than ssh-chat takes, or with control
@@ -566,10 +566,10 @@ func checkLine(line string) error {
 	return nil
 }
 
-// checkRate counts one line against the member's rate, and refuses it past
+// checkRate counts lines against the member's rate, and refuses them past
 // the limit.
-func checkRate(s *session) error {
-	if s.limit.Count(1) != nil {
+func checkRate(s *session, lines int) error {
+	if s.limit.Count(lines) != nil {
 		return apron.RetryAfter("Rate limiting is in effect", 3*time.Second)
 	}
 	return nil
