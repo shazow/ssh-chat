@@ -25,9 +25,6 @@ func (g *Gateway) userIDLocked(user *message.User) string {
 	return id
 }
 
-// userByIDLocked returns the user with a user_id, or nil.
-func (g *Gateway) userByIDLocked(userID string) *message.User { return g.users[userID] }
-
 // published are the profile fields the gateway publishes of a member
 // (userLocked), which a complete user object carries, those the member has
 // empty too, such as roles: [] for a member who is no op (§3.3.1).
@@ -133,7 +130,7 @@ func (g *Gateway) RoomLeave(ctx context.Context, c *server.Conn, p apron.RoomLea
 		return apron.Denied("Everyone connected is in the room; disconnect to leave")
 	}
 	g.mu.Lock()
-	target := g.userByIDLocked(p.UserID)
+	target := g.users[p.UserID]
 	g.mu.Unlock()
 	if target == nil {
 		return apron.InvalidParams("No such user in the room")

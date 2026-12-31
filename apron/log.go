@@ -102,7 +102,7 @@ func (g *Gateway) syncLocked() {
 	// The whole buffer, read at once: Get takes at most what there is, and
 	// one added between Len and Get would drop the oldest from the view,
 	// as if the buffer had dropped it.
-	entries := g.history.Get(math.MaxInt)
+	entries := g.host.HistoryBuffer().Get(math.MaxInt)
 	members := g.roomMembers()
 	present := make(map[apron.LogID]bool, len(entries))
 	referenced := make(map[*message.User]bool)
@@ -131,7 +131,7 @@ func (g *Gateway) syncLocked() {
 			delete(g.log.memberships, id)
 			lost = true
 		} else {
-			referenced[g.userByIDLocked(membership.Members[0].User.UserID)] = true
+			referenced[g.users[membership.Members[0].User.UserID]] = true
 		}
 	}
 	// A buffer that turned over entirely since the last sync may have

@@ -30,6 +30,10 @@ import (
 	"github.com/shazow/ssh-chat/sshd"
 )
 
+// The watch runs often, so that a test soon sees a change that only the
+// watch notices, such as of a member's op.
+func init() { watchInterval = 10 * time.Millisecond }
+
 // testChat is an ssh-chat Host with the gateway in front of it.
 type testChat struct {
 	t       *testing.T
@@ -55,9 +59,7 @@ func newChat(t *testing.T) *testChat {
 	}
 	host := sshchat.NewHost(listener, auth)
 	go host.Serve()
-	// The watch runs often, so that a test sees a change it alone notices,
-	// such as of a member's op, soon.
-	gateway := New(Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: "test", watchInterval: 10 * time.Millisecond})
+	gateway := New(Config{Host: host, Auth: auth, Version: "test"})
 	gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(100, time.Second) }
 	web := httptest.NewServer(gateway.Handler())
 	t.Cleanup(func() {
