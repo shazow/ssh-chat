@@ -62,8 +62,6 @@ type Gateway struct {
 	roomLogID   protocol.LogID
 	topic       string
 
-	limiter func() rateio.Limiter
-
 	// Test hooks.
 	afterAuth     func(*server.Conn)
 	beforeDeliver func(*server.Conn, message.Message)
@@ -86,7 +84,6 @@ func New(config Config) *Gateway {
 		userIDs: make(map[*message.User]string),
 		users:   make(map[string]*message.User),
 		members: make(map[*message.User]*server.Conn),
-		limiter: func() rateio.Limiter { return rateio.NewSimpleLimiter(3, 3*time.Second) },
 	}
 	g.room = config.Room
 	if g.room == "" {
@@ -235,7 +232,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 		return nil, protocol.Denied("Could not join the chat: " + err.Error())
 	}
 	joined <- true
-	c.SetData(&session{user: user, limit: g.limiter()})
+	c.SetData(&session{user: user, limit: rateio.NewSimpleLimiter(3, time.Second*3)})
 	g.mu.Lock()
 	g.members[user] = c
 	g.mu.Unlock()
