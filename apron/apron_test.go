@@ -378,6 +378,26 @@ func TestOpsAndPolicy(t *testing.T) {
 	}
 }
 
+// Guests may sign in from one address only so often, as each sign-in
+// announces a join.
+func TestSignInsLimited(t *testing.T) {
+	c := newChat(t)
+	for i := range maxSignIns + 1 {
+		client, err := aprontest.Dial(within(t), c.wsURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Auth(within(t), guest(""))
+		client.Close()
+		if i < maxSignIns && err != nil {
+			t.Fatalf("sign-in %d: %v", i+1, err)
+		}
+		if i == maxSignIns && !errors.Is(err, protocol.ErrRetryAfter) {
+			t.Fatalf("a sign-in past the limit: %v", err)
+		}
+	}
+}
+
 func TestAllowlistKeepsApronOut(t *testing.T) {
 	c := newChat(t)
 	c.auth.SetAllowlistMode(true)

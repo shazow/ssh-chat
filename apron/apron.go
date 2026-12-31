@@ -43,6 +43,14 @@ const (
 	// maxQueued is how many messages a member may fall behind before it is
 	// closed.
 	maxQueued = 1000
+
+	// maxConnections is how many clients may be connected at once.
+	maxConnections = 1000
+
+	// maxSignIns is how many times guests may sign in from one address in
+	// signInWindow, as each sign-in announces a join.
+	maxSignIns   = 10
+	signInWindow = time.Minute
 )
 
 // Config of a Gateway.
@@ -76,6 +84,10 @@ type Gateway struct {
 	nextID  int
 	guests  int
 	log     logState
+
+	// signIns counts guests' sign-ins by address since signInsSince.
+	signIns      map[string]int
+	signInsSince time.Time
 }
 
 // New returns a Gateway that joins Apron clients to the host's room.
@@ -109,9 +121,10 @@ func New(config Config) *Gateway {
 		Status:       g,
 		OnDisconnect: g.disconnected,
 		// Sign-in is as a guest, so any web page may connect.
-		CheckOrigin: server.AnyOrigin,
-		OnlyRoom:    g.room,
-		Browser:     server.BrowserLink(protocol.LinkPage),
+		CheckOrigin:    server.AnyOrigin,
+		OnlyRoom:       g.room,
+		Browser:        server.BrowserLink(protocol.LinkPage),
+		MaxConnections: maxConnections,
 	})
 	g.server.Handle(commands.ListMethod, router.ListHandler())
 	g.mu.Lock()
@@ -177,6 +190,9 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 	if err := g.auth.CheckBans(conn.RemoteAddr(), nil, sanitize.Data(client, 64)); err != nil {
 		return protocol.Denied("You are banned from this server")
 	}
+	if err := g.checkSignIn(c.RemoteAddr()); err != nil {
+		return err
+	}
 	user, err := g.admit(ctx, c, conn)
 	if err != nil {
 		return err
@@ -191,6 +207,25 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 	}
 	g.mu.Unlock()
 	return err
+}
+
+// checkSignIn counts a guest's sign-in against its address's limit. Only a
+// WebSocket client has an address.
+func (g *Gateway) checkSignIn(addr net.Addr) error {
+	if addr == nil {
+		return nil
+	}
+	ip, _, _ := net.SplitHostPort(addr.String())
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if time.Since(g.signInsSince) > signInWindow {
+		g.signIns, g.signInsSince = make(map[string]int), time.Now()
+	}
+	g.signIns[ip]++
+	if g.signIns[ip] > maxSignIns {
+		return protocol.RetryAfter("Too many sign-ins from your address", time.Until(g.signInsSince.Add(signInWindow)))
+	}
+	return nil
 }
 
 // admit joins a connection's user to the room, as a guest if its name is
