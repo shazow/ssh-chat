@@ -1137,6 +1137,26 @@ func TestRateLimited(t *testing.T) {
 	}
 }
 
+// A change of name or status counts against the rate, as /nick and /away do
+// over SSH; a request that changes nothing does not.
+func TestMeRateLimited(t *testing.T) {
+	c := newChat(t)
+	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(2, time.Minute) }
+	ada, _ := c.signIn("ada")
+	if _, err := ada.Me(within(t), apron.MeParams{Name: apron.To("ada2")}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if _, err := ada.Me(within(t), apron.MeParams{Status: apron.To(statusAway)}); err != nil {
+		t.Fatalf("away: %v", err)
+	}
+	if _, err := ada.Me(within(t), apron.MeParams{Name: apron.To("ada2"), Status: apron.To(statusAway)}); err != nil {
+		t.Fatalf("no change: %v", err)
+	}
+	if _, err := ada.Me(within(t), apron.MeParams{Name: apron.To("ada3")}); !errors.Is(err, apron.ErrRetryAfter) {
+		t.Fatalf("a third change at a rate of two: %v", err)
+	}
+}
+
 // A message of several lines is posted whole or refused: a line too long
 // refuses it before any is posted, and each line counts against the rate,
 // as over SSH.
