@@ -965,6 +965,15 @@ func TestFailedJoinLeavesTheConnectionOpen(t *testing.T) {
 	expect(t, ada, said("made it"))
 }
 
+// A guest whose guest name is taken gets another.
+func TestGuestNameTaken(t *testing.T) {
+	c := newChat(t)
+	c.ssh("Guest1")
+	if _, you := c.signIn(""); you.Name != "Guest2" {
+		t.Fatalf("signed in as %q", you.Name)
+	}
+}
+
 // Any web app may connect, as one without an origin does.
 func TestAnyOrigin(t *testing.T) {
 	c := newChat(t)

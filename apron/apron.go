@@ -344,12 +344,8 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	cfg := user.Config()
 	cfg.Theme = nil // Text goes out unrendered.
 	user.SetConfig(cfg)
-	g.mu.Lock()
-	g.guests++
-	guest := fmt.Sprintf("Guest%d", g.guests)
-	g.mu.Unlock()
 	if id.ID() == "" {
-		id.SetName(guest)
+		id.SetName(g.guest())
 	}
 
 	// Delivery starts before the join, which sends the room's history; what
@@ -371,7 +367,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	}
 	_, err := g.host.Join(user)
 	if err != nil {
-		id.SetName(guest)
+		id.SetName(g.guest())
 		_, err = g.host.Join(user)
 	}
 	if err != nil {
@@ -390,6 +386,14 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 		return nil, err
 	}
 	return user, nil
+}
+
+// guest returns a new guest name.
+func (g *Gateway) guest() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.guests++
+	return fmt.Sprintf("Guest%d", g.guests)
 }
 
 // signInLocked returns what a sign-in tells the member: its user object,
