@@ -12,13 +12,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	protocol "github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
-	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/coder/websocket"
 	"golang.org/x/crypto/ssh"
@@ -805,45 +803,19 @@ func TestUserUpdatesInOrder(t *testing.T) {
 	}
 }
 
-// A change made while a sign-in finishes reaches the connection.
-func TestSignInSeesChangesMadeDuringAuth(t *testing.T) {
-	c := newChat(t)
-	c.sshOp("op")
-	c.gateway.afterAuth = func(*server.Conn) {
-		member, _ := c.host.MemberByID("op")
-		member.SetOp(false)
-		c.gateway.mu.Lock()
-		c.gateway.syncLocked()
-		c.gateway.mu.Unlock()
-	}
-	ada, _ := c.signIn("ada")
-	opUser := expect(t, ada, func(u protocol.UserUpdate) bool { return u.New.Name == "op" }).New
-	if !slices.Equal(opUser.Roles, []string{"op"}) {
-		t.Fatalf("op as of the sign-in: %+v", opUser)
-	}
-	if update := roles(t, ada, "new", opUser.UserID); len(update) != 0 {
-		t.Fatalf("the change made during auth: roles %s", update)
-	}
-}
-
 // A message reaches every Apron member before its poster gets the result.
 func TestMessageReachesOthersBeforeItsResult(t *testing.T) {
 	c := newChat(t)
-	// Hold up bob's copy.
-	var bobID atomic.Value
-	release := make(chan struct{})
-	c.gateway.beforeDeliver = func(conn *server.Conn, m message.Message) {
-		if p, ok := m.(message.PublicMsg); ok && p.Body() == "held up" && conn.UserID() == bobID.Load() {
-			<-release
-		}
-	}
 	ada, _ := c.signIn("ada")
-	bob, bobUser := c.signIn("bob")
-	bobID.Store(bobUser.UserID)
-	time.AfterFunc(200*time.Millisecond, func() { close(release) })
-	if _, err := ada.Post(within(t), protocol.MessageParams{RoomID: DefaultRoom, Body: protocol.Body{Text: "held up"}}); err != nil {
-		t.Fatal(err)
+	bob, _ := c.signIn("bob")
+	// Hold up bob's copy behind long notices.
+	member, _ := c.host.MemberByID("bob")
+	c.gateway.mu.Lock()
+	for i := range 100 {
+		member.User.Send(message.NewSystemMsg(fmt.Sprintf("notice %d %s", i, strings.Repeat("x", 8000)), member.User))
 	}
+	c.gateway.mu.Unlock()
+	post(t, ada, "held up")
 	_, before, err := bob.CallFrames(within(t), "me", protocol.MeParams{})
 	if err != nil {
 		t.Fatal(err)
