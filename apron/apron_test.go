@@ -1548,8 +1548,9 @@ func TestMentions(t *testing.T) {
 	alice.expect("ada: alice pong")
 	check(record("pong"), "@"+aliceID+" pong", aliceID)
 
-	// Each line mentions those it shows, and the first those none shows.
-	call[protocol.MessageResult](t, ada, "message", protocol.MessageParams{Body: protocol.Body{Text: "first\n@" + aliceID + " second", Mentions: []string{aliceID, ginaUser.UserID}}})
+	// Each line mentions those it shows, and the first the members none
+	// shows, once each.
+	call[protocol.MessageResult](t, ada, "message", protocol.MessageParams{Body: protocol.Body{Text: "first\n@" + aliceID + " second", Mentions: []string{aliceID, ginaUser.UserID, "nobody", ginaUser.UserID}}})
 	alice.expect("ada: alice second")
 	check(record("first"), "first", ginaUser.UserID)
 	check(record("second"), "@"+aliceID+" second", aliceID)

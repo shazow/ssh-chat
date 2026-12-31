@@ -487,13 +487,14 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 			shown[id] = true
 		}
 	}
-	g.mu.Unlock()
-	// Mentions that the text doesn't show go with the first line.
+	// Mentions of users that the text doesn't show go with the first line.
 	for _, id := range p.Body.Mentions {
-		if !shown[id] {
+		if !shown[id] && g.users[id] != nil {
 			bodies[0].Mentions = append(bodies[0].Mentions, id)
+			shown[id] = true
 		}
 	}
+	g.mu.Unlock()
 	var posted []message.PublicMsg
 	var err error
 	for i, line := range lines {
