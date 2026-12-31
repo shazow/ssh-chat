@@ -1,8 +1,6 @@
 package main
 
-import (
-	"testing"
-)
+import "testing"
 
 func TestParseApronBind(t *testing.T) {
 	for _, c := range []struct {
