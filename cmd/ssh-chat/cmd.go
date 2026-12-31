@@ -93,6 +93,9 @@ func main() {
 		fmt.Println(Version)
 		return
 	}
+	if len(options.ApronLink) > 0 && options.ApronBind == "" {
+		fail(2, "--apron-link requires --apron-bind\n")
+	}
 
 	// Figure out the log level
 	numVerbose := len(options.Verbose)
@@ -201,16 +204,12 @@ func main() {
 		host.SetLogging(fp)
 	}
 
-	if len(options.ApronLink) > 0 && options.ApronBind == "" {
-		fail(9, "--apron-link requires --apron-bind\n")
-	}
-
 	go host.Serve()
 
 	if options.ApronBind != "" {
 		bind, err := parseApronBind(options.ApronBind)
 		if err != nil {
-			fail(10, "Invalid --apron-bind %q: %v\n", options.ApronBind, err)
+			fail(9, "Invalid --apron-bind %q: %v\n", options.ApronBind, err)
 		}
 		var linkSecret []byte
 		if len(options.ApronLink) > 0 {
@@ -220,7 +219,7 @@ func main() {
 		}
 		links, err := remote.NewTokens(linkSecret, options.ApronLink...)
 		if err != nil {
-			fail(11, "Invalid --apron-link: %v\n", err)
+			fail(10, "Invalid --apron-link: %v\n", err)
 		}
 		apronConfig := apron.Config{Host: host, Auth: auth, Version: Version, Room: bind.room(), HostKey: hostKey}
 		if len(links) > 0 {
@@ -229,7 +228,7 @@ func main() {
 		gateway := apron.New(apronConfig)
 		apronListener, address, err := bind.open()
 		if err != nil {
-			fail(12, "Failed to listen for apron.chat on socket: %v\n", err)
+			fail(11, "Failed to listen for apron.chat on socket: %v\n", err)
 		}
 		printLinks(links, address, bind.room())
 		server := &http.Server{Handler: gateway.Handler(), ReadHeaderTimeout: 10 * time.Second}
