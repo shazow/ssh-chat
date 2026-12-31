@@ -20,7 +20,8 @@ import (
 	"github.com/shazow/ssh-chat/sshd"
 )
 
-const maxInputLength int = 1024
+// MaxInputLength is the most bytes in one line of input.
+const MaxInputLength int = 1024
 
 // GetPrompt will render the terminal prompt string based on the user.
 func GetPrompt(user *message.User) string {
@@ -213,7 +214,7 @@ func (h *Host) Connect(term *sshd.Terminal) {
 			user.Send(message.NewSystemMsg("Message rejected: Rate limiting is in effect.", user))
 			continue
 		}
-		if len(line) > maxInputLength {
+		if len(line) > MaxInputLength {
 			user.Send(message.NewSystemMsg("Message rejected: Input too long.", user))
 			continue
 		}

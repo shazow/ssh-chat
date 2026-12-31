@@ -30,9 +30,6 @@ import (
 // DefaultRoom is the room_id of the room, unless Config.Room is set.
 const DefaultRoom = "ssh-chat"
 
-// maxInputLength is ssh-chat's limit on one line of input.
-const maxInputLength = 1024
-
 // statusAway is the status of a member who is /away.
 const statusAway protocol.Status = "away"
 
@@ -418,8 +415,8 @@ func (g *Gateway) Me(ctx context.Context, c *server.Conn, p protocol.MeParams, r
 // checkLine refuses a line that is too long, or has control characters,
 // which SSH users' terminals would act on.
 func checkLine(line string) error {
-	if len(line) > maxInputLength {
-		return protocol.TooLarge(fmt.Sprintf("A line is at most %d bytes", maxInputLength))
+	if len(line) > sshchat.MaxInputLength {
+		return protocol.TooLarge(fmt.Sprintf("A line is at most %d bytes", sshchat.MaxInputLength))
 	}
 	if strings.ContainsFunc(line, unicode.IsControl) {
 		return protocol.InvalidParams("A line can't have control characters")
