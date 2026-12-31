@@ -445,9 +445,10 @@ func InitCommands(c *Commands) {
 
 			var focused []string
 			for _, name := range strings.Split(ids, " ") {
-				// Only the server gives names with '@', so keep those as sent.
+				// Only the server gives names with '@', so keep a member's
+				// name as sent.
 				id := strings.TrimPrefix(name, "@")
-				if !strings.Contains(id, "@") {
+				if _, ok := room.MemberByID(id); !ok {
 					id = sanitize.Name(id)
 				}
 				if id == "" {
