@@ -21,9 +21,9 @@ import (
 const historyLimit = 200
 
 // userIDLocked returns a user's user_id, giving a new one to a new user.
-// Linked servers keep a user_id as one person's for good, so it is never
-// given to anyone else: an SSH user with a key gets the key's, unless a
-// member in the room has it, and anyone else a random one.
+// Linked servers treat a user_id as one person's for good, so it is never
+// reused: an SSH user with a key gets one derived from the key, unless a
+// member in the room has it already, and anyone else a random one.
 func (g *Gateway) userIDLocked(user *message.User) string {
 	if id, ok := g.userIDs[user]; ok {
 		return id
@@ -85,8 +85,9 @@ func (g *Gateway) recordedLocked(user *message.User) protocol.User {
 	return protocol.User{UserID: g.userIDLocked(user), Name: apronName(user.Name(), g.exts[user]), Ext: g.exts[user]}
 }
 
-// apronName returns a member's name for a user object: a linked server's
-// user's without "@host", and a link's host. sshName is its inverse.
+// apronName returns a member's name as user objects carry it: a linked
+// server's user's name without "@host", and a link's host. sshName undoes
+// it.
 func apronName(name string, ext protocol.Ext) string {
 	r, ok := remote.Of(ext)
 	if !ok {

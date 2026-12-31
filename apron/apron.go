@@ -244,8 +244,8 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 	return err
 }
 
-// connected admits a Local connection, which the server opens for each link
-// (Config.Links) and each of its users, signed in from the start.
+// connected admits a Local connection. The server opens one, already signed
+// in, for each link (Config.Links) and for each of its users.
 func (g *Gateway) connected(ctx context.Context, c *server.Conn) error {
 	if !c.Local() {
 		return nil
@@ -305,7 +305,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	id := sshchat.NewIdentity(conn)
 	user := message.NewUser(id)
 	if conn.remoteUser() {
-		// Its link is sent the room instead.
+		// It is sent nothing: its link gets the room.
 		user = message.NewVirtualUser(id, func() { c.CloseWithError(errDisconnected) })
 	}
 	cfg := user.Config()
@@ -313,8 +313,8 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	user.SetConfig(cfg)
 	switch {
 	case at != "":
-		// Only the server gives a name with '@', so nobody else can take a
-		// linked server's user's. A link is named by its host alone.
+		// Only the server gives names with '@', so nobody else can take a
+		// linked server's user's name. The link itself is named "@host".
 		var name string
 		if r, _ := remote.Of(conn.remote.Ext); r.UserID != "" {
 			name = cmp.Or(sanitize.Name(conn.remote.Name), sanitize.Name(r.UserID))
@@ -379,8 +379,8 @@ func (g *Gateway) guest() string {
 	return fmt.Sprintf("Guest%d", g.guests)
 }
 
-// signInLocked returns the user object of a member who signs in, and, with
-// others, user notifications of the others in the room.
+// signInLocked returns the user object of a member who signs in and, if
+// others is set, user notifications of everyone else in the room.
 func (g *Gateway) signInLocked(user *message.User, others bool) (protocol.User, []protocol.Frame, error) {
 	g.syncLocked()
 	you, ok := g.log.known[user]
@@ -445,8 +445,8 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	if err := g.checkRate(s, len(texts)); err != nil {
 		return err
 	}
-	// SSH users read each line with mentions written as names; its record
-	// keeps the text as written, with the mentions it has.
+	// SSH users see each line with mentions written as names. Its record
+	// keeps the text as sent, with the mentions it shows.
 	lines := make([]string, len(texts))
 	bodies := make([]protocol.Body, len(texts))
 	shown := make(map[string]bool)
@@ -670,7 +670,8 @@ func (g *Gateway) forSSHLocked(m protocol.Message) (string, []string) {
 }
 
 // mentionRE matches a mention: @, not after a letter or digit, and a whole
-// ID, so that @u1 is not the start of @u10, and foo@u1 is none.
+// ID, so that @u1 does not match the start of @u10, and foo@u1 is not a
+// mention.
 var mentionRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9])@([A-Za-z0-9_](?:[A-Za-z0-9_.+@:-]*[A-Za-z0-9_])?)`)
 
 // writeMentions replaces each mention in text with the name that name
@@ -896,13 +897,14 @@ type connection struct {
 	remote protocol.User // Who a link's connection asked to be.
 }
 
-// remoteUser reports whether the connection is a linked server's user's.
+// remoteUser reports whether the connection is for a linked server's user.
 func (c *connection) remoteUser() bool {
 	r, _ := remote.Of(c.remote.Ext)
 	return r.UserID != ""
 }
 
-// at returns "@host" for a linked server's user, or its link, or "".
+// at returns "@host" for a linked server's user and for the link itself, or
+// "" for anyone else.
 func (c *connection) at() string {
 	if r, ok := remote.Of(c.remote.Ext); ok {
 		return "@" + remote.IDHost(r.Server)

@@ -30,8 +30,8 @@ type logState struct {
 	// adds when the buffer drops joins and leaves.
 	snapshots []protocol.Membership
 
-	// replyTo has what messages from Apron clients reply to, and bodies
-	// their text as written, and the users messages mention.
+	// replyTo has what messages from Apron clients reply to. bodies has
+	// messages' text as sent, and the users they mention.
 	replyTo map[msgKey]protocol.MessageRef
 	bodies  map[msgKey]protocol.Body
 
@@ -171,8 +171,9 @@ func (g *Gateway) syncLocked() {
 		g.log.departed = g.log.departed[extra:]
 	}
 	g.log.known = known
-	// Forget user_ids no longer in the room or the log, unless a user who
-	// came back has it, as a linked server's user or the same key's.
+	// Forget user_ids no longer in the room or the log, unless someone who
+	// came back has the same one, such as a linked server's user or an SSH
+	// user with the same key.
 	for user, id := range g.userIDs {
 		if !referenced[user] {
 			delete(g.userIDs, user)
@@ -218,8 +219,8 @@ func (g *Gateway) classifyLocked(id protocol.LogID, text string, members []*chat
 	}}}
 }
 
-// noteMentionsLocked keeps the users that a message from an SSH user
-// mentions by name, such as @alice, or @dora@b.example, for its record.
+// noteMentionsLocked notes which users a message from an SSH user mentions
+// by name, such as @alice or @dora@b.example, for the message's record.
 func (g *Gateway) noteMentionsLocked(m message.Message) {
 	key := keyOf(m)
 	if _, ok := g.log.bodies[key]; ok {
