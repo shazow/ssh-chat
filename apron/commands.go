@@ -61,11 +61,11 @@ func (g *Gateway) isOp(_ context.Context, c *server.Conn, _ string) bool {
 	return ok && g.host.IsOp(s.user)
 }
 
-// before checks a command line as a line of input, with mentions written as
-// names, and keeps it in the call's Data.
+// before checks a command line as a line of input, and keeps it in the
+// call's Data with mentions written as names.
 func (g *Gateway) before(_ context.Context, call *commands.Call) error {
 	s, _ := call.Conn.Data().(*session)
-	text := strings.TrimSpace(g.withNames(call.Params.Body))
+	text := strings.TrimSpace(call.Params.Body.Text)
 	if strings.ContainsAny(text, "\r\n") {
 		return protocol.InvalidParams("A command is one line")
 	}
@@ -75,6 +75,7 @@ func (g *Gateway) before(_ context.Context, call *commands.Call) error {
 	if err := checkRate(s, 1); err != nil {
 		return err
 	}
+	text = g.withNames(protocol.Body{Text: text, Mentions: call.Params.Body.Mentions})
 	call.Data = text
 	_, call.Args, _ = commands.Parse(text)
 	return nil

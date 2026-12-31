@@ -1104,6 +1104,22 @@ func TestMessagePostedWholeOrRefused(t *testing.T) {
 	}
 }
 
+// A request refused for its size or rate is refused before the gateway's
+// lock is taken, so that it can't hold up the others.
+func TestRefusedWithoutTheLock(t *testing.T) {
+	c := newChat(t)
+	ada, _ := c.signIn("ada")
+	c.gateway.mu.Lock()
+	defer c.gateway.mu.Unlock()
+	body := protocol.Body{Text: strings.Repeat("@zz\n", 1000), Mentions: []string{"zz"}}
+	if _, err := ada.Post(within(t), protocol.MessageParams{Body: body}); !errors.Is(err, protocol.ErrRetryAfter) {
+		t.Fatalf("too many lines: %v", err)
+	}
+	if _, err := ada.Command(within(t), "", "/me "+strings.Repeat("@zz ", 300)); !errors.Is(err, protocol.ErrTooLarge) {
+		t.Fatalf("a command too long: %v", err)
+	}
+}
+
 func TestWriteMentions(t *testing.T) {
 	for _, c := range []struct{ text, want string }{
 		{"@u10 hi", "@u10 hi"},
