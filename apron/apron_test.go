@@ -1120,6 +1120,20 @@ func TestMeRateLimited(t *testing.T) {
 	}
 }
 
+// Asking for the name a member has is no change, though they have a symbol.
+func TestMeSameNameWithSymbol(t *testing.T) {
+	c := newChat(t)
+	op := c.sshOp("op")
+	ada, _ := c.signIn("ada")
+	op.say("/rename ada ada *")
+	expect(t, ada, said("Assigned symbol"))
+	for range 4 {
+		if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada")}); err != nil {
+			t.Fatalf("no change: %v", err)
+		}
+	}
+}
+
 // A message of several lines is posted whole or refused, and each line
 // counts against the rate limit.
 func TestMessagePostedWholeOrRefused(t *testing.T) {

@@ -425,7 +425,7 @@ func (g *Gateway) start(s *session, line string) error {
 func (g *Gateway) Me(ctx context.Context, c *server.Conn, p protocol.MeParams, reply server.Reply[protocol.CurrentUser]) error {
 	s, _ := c.Data().(*session)
 	before := c.Identity()
-	if p.Name.Set && sanitize.Name(p.Name.Value) != s.user.Name() {
+	if p.Name.Set && sanitize.Name(p.Name.Value) != s.user.ID() {
 		name := sanitize.Name(p.Name.Value)
 		if name == "" {
 			return protocol.InvalidParams("A name needs letters, digits, '.', '_', or '-'")
