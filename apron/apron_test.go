@@ -1416,6 +1416,16 @@ func TestRefusedWithoutTheLock(t *testing.T) {
 	ada, _ := c.signIn("ada")
 	c.gateway.mu.Lock()
 	defer c.gateway.mu.Unlock()
+	var many []string
+	for i := range maxMentions + 1 {
+		many = append(many, fmt.Sprint("u", i))
+	}
+	if _, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: "hi", Mentions: many}}); !errors.Is(err, protocol.ErrDenied) {
+		t.Fatalf("too many mentions: %v", err)
+	}
+	if _, err := ada.Call(within(t), "command", protocol.CommandParams{Body: protocol.Body{Text: "/me hi", Mentions: many}}); !errors.Is(err, protocol.ErrDenied) {
+		t.Fatalf("a command with too many mentions: %v", err)
+	}
 	body := protocol.Body{Text: strings.Repeat("@zz\n", 1000), Mentions: []string{"zz"}}
 	if _, err := ada.Post(within(t), protocol.MessageParams{Body: body}); !errors.Is(err, protocol.ErrRetryAfter) {
 		t.Fatalf("too many lines: %v", err)

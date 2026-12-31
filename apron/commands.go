@@ -73,6 +73,9 @@ func (g *Gateway) before(_ context.Context, call *commands.Call) error {
 	if err := checkLine(text); err != nil {
 		return err
 	}
+	if err := checkMentions(call.Params.Body); err != nil {
+		return err
+	}
 	if err := g.checkRate(s, 1); err != nil {
 		return err
 	}

@@ -57,6 +57,9 @@ const (
 	// throttleNotice is how often the room is told that a link is
 	// throttled.
 	throttleNotice = time.Minute
+
+	// maxMentions is how many users a message may mention, as aprond allows.
+	maxMentions = 256
 )
 
 // Config of a Gateway.
@@ -429,6 +432,9 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	if len(texts) == 0 {
 		return protocol.InvalidParams("A new message needs text")
 	}
+	if err := checkMentions(p.Body); err != nil {
+		return err
+	}
 	// Check every line before posting any, so that a message is posted whole
 	// or refused.
 	for _, text := range texts {
@@ -443,16 +449,23 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	// keeps the text as written, with the mentions it has.
 	lines := make([]string, len(texts))
 	bodies := make([]protocol.Body, len(texts))
+	shown := make(map[string]bool)
 	g.mu.Lock()
-	from, rest := protocol.User{Ext: g.exts[s.user]}, slices.Clone(p.Body.Mentions)
+	from := protocol.User{Ext: g.exts[s.user]}
 	for i, text := range texts {
 		line, mentioned := g.forSSHLocked(protocol.Message{From: from, Body: protocol.Body{Text: text, Mentions: p.Body.Mentions}})
 		lines[i], bodies[i] = line, protocol.Body{Text: text, Mentions: mentioned}
-		rest = slices.DeleteFunc(rest, func(id string) bool { return slices.Contains(mentioned, id) })
+		for _, id := range mentioned {
+			shown[id] = true
+		}
 	}
 	g.mu.Unlock()
 	// Mentions that the text doesn't show go with the first line.
-	bodies[0].Mentions = append(bodies[0].Mentions, rest...)
+	for _, id := range p.Body.Mentions {
+		if !shown[id] {
+			bodies[0].Mentions = append(bodies[0].Mentions, id)
+		}
+	}
 	var posted []message.PublicMsg
 	var err error
 	for i, line := range lines {
@@ -580,6 +593,15 @@ func checkLine(line string) error {
 	}
 	if strings.ContainsFunc(line, unicode.IsControl) {
 		return protocol.InvalidParams("A line can't have control characters")
+	}
+	return nil
+}
+
+// checkMentions refuses a body that mentions too many users, as each token
+// of its text is looked for among them.
+func checkMentions(body protocol.Body) error {
+	if len(body.Mentions) > maxMentions {
+		return protocol.Denied(fmt.Sprintf("A message mentions at most %d users", maxMentions))
 	}
 	return nil
 }
