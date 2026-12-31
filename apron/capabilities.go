@@ -25,8 +25,8 @@ func (g *Gateway) userIDLocked(user *message.User) string {
 	return id
 }
 
-// published are the fields of a user object, which a complete one carries
-// even when empty, such as roles: [] for a member who is not op.
+// published are the fields a complete user object always has, even when
+// empty, such as roles: [] for a member who is not op.
 var published = []string{"name", "roles", "status"}
 
 // userLocked returns a member's current user object.
