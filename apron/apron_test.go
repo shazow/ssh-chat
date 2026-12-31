@@ -406,6 +406,42 @@ func TestSignInsLimited(t *testing.T) {
 	}
 }
 
+// One address may have only so many connections open at once.
+func TestConnectionsLimited(t *testing.T) {
+	c := newChat(t)
+	var clients []*aprontest.Client
+	for range maxAddrConnections + 1 {
+		client, err := aprontest.Dial(within(t), c.wsURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clients = append(clients, client)
+	}
+	f, err := clients[maxAddrConnections].Expect(within(t), func(f aprontest.Frame) bool { return f.Error != nil && f.ID == "" })
+	if err != nil || !errors.Is(f.Error, protocol.ErrRetryAfter) {
+		t.Fatalf("a connection past the limit: %v %v", f.Error, err)
+	}
+
+	// Closed connections no longer count.
+	for _, client := range clients {
+		client.Close()
+	}
+	ctx := within(t)
+	for {
+		c.gateway.mu.Lock()
+		n := len(c.gateway.conns)
+		c.gateway.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("closed connections still counted: %d", n)
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
 func TestAllowlistKeepsApronOut(t *testing.T) {
 	c := newChat(t)
 	c.auth.SetAllowlistMode(true)
