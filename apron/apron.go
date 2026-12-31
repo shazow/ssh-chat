@@ -663,11 +663,11 @@ func (g *Gateway) checkLink(at string, n int) error {
 	if err == nil {
 		return nil
 	}
-	server := strings.TrimPrefix(at, "@")
+	host := strings.TrimPrefix(at, "@")
 	if tell {
-		g.host.Send(message.NewAnnounceMsg(fmt.Sprintf("Messages from %s are being throttled: it is sending too many.", server)))
+		g.host.Send(message.NewAnnounceMsg(fmt.Sprintf("Messages from %s are being throttled: it is sending too many.", host)))
 	}
-	return protocol.RetryAfter("Rate limiting is in effect for "+server, 3*time.Second)
+	return protocol.RetryAfter("Rate limiting is in effect for "+host, 3*time.Second)
 }
 
 // withNames returns the text of a body from a member as SSH users read it.
