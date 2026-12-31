@@ -43,8 +43,10 @@ const (
 	// closed.
 	maxQueued = 1000
 
-	// maxConnections is how many clients may be connected at once.
-	maxConnections = 1000
+	// maxConnections is how many clients may be connected at once, and
+	// maxAddrConnections how many of them from one address.
+	maxConnections     = 1000
+	maxAddrConnections = 20
 
 	// maxSignIns is how many times guests may sign in from one address in
 	// signInWindow, as each sign-in announces a join.
@@ -84,7 +86,9 @@ type Gateway struct {
 	guests  int
 	log     logState
 
-	// signIns counts guests' sign-ins by address since signInsSince.
+	// conns counts the connections from each address, and signIns guests'
+	// sign-ins since signInsSince, both by addrKey.
+	conns        map[string]int
 	signIns      map[string]int
 	signInsSince time.Time
 }
@@ -98,6 +102,7 @@ func New(config Config) *Gateway {
 		userIDs: make(map[*message.User]string),
 		users:   make(map[string]*message.User),
 		members: make(map[*message.User]*server.Conn),
+		conns:   make(map[string]int),
 	}
 	g.room = config.Room
 	if g.room == "" {
@@ -118,6 +123,7 @@ func New(config Config) *Gateway {
 		Rooms:        g,
 		History:      g,
 		Status:       g,
+		OnConnect:    g.connected,
 		OnDisconnect: g.disconnected,
 		// Sign-in is as a guest, so any web page may connect.
 		CheckOrigin:    server.AnyOrigin,
@@ -208,20 +214,34 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 	return err
 }
 
-// checkSignIn counts a guest's sign-in against its address's limit. Only a
-// WebSocket client has an address.
-func (g *Gateway) checkSignIn(addr net.Addr) error {
-	if addr == nil {
+// connected counts a connection against its address's limit.
+func (g *Gateway) connected(_ context.Context, c *server.Conn) error {
+	key := addrKey(c.RemoteAddr())
+	if key == "" {
 		return nil
 	}
-	ip, _, _ := net.SplitHostPort(addr.String())
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.conns[key]++
+	if g.conns[key] > maxAddrConnections {
+		return protocol.RetryAfter("Too many connections from your address", 30*time.Second)
+	}
+	return nil
+}
+
+// checkSignIn counts a guest's sign-in against its address's limit.
+func (g *Gateway) checkSignIn(addr net.Addr) error {
+	key := addrKey(addr)
+	if key == "" {
+		return nil
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if time.Since(g.signInsSince) > signInWindow {
 		g.signIns, g.signInsSince = make(map[string]int), time.Now()
 	}
-	g.signIns[ip]++
-	if g.signIns[ip] > maxSignIns {
+	g.signIns[key]++
+	if g.signIns[key] > maxSignIns {
 		return protocol.RetryAfter("Too many sign-ins from your address", time.Until(g.signInsSince.Add(signInWindow)))
 	}
 	return nil
@@ -307,6 +327,14 @@ func (g *Gateway) signInLocked(user *message.User) (protocol.User, []protocol.Fr
 }
 
 func (g *Gateway) disconnected(c *server.Conn) {
+	if key := addrKey(c.RemoteAddr()); key != "" {
+		g.mu.Lock()
+		g.conns[key]--
+		if g.conns[key] == 0 {
+			delete(g.conns, key)
+		}
+		g.mu.Unlock()
+	}
 	s, ok := c.Data().(*session)
 	if !ok {
 		return
@@ -397,7 +425,7 @@ func (g *Gateway) start(s *session, line string) error {
 func (g *Gateway) Me(ctx context.Context, c *server.Conn, p protocol.MeParams, reply server.Reply[protocol.CurrentUser]) error {
 	s, _ := c.Data().(*session)
 	before := c.Identity()
-	if p.Name.Set && sanitize.Name(p.Name.Value) != s.user.Name() {
+	if p.Name.Set && sanitize.Name(p.Name.Value) != s.user.ID() {
 		name := sanitize.Name(p.Name.Value)
 		if name == "" {
 			return protocol.InvalidParams("A name needs letters, digits, '.', '_', or '-'")
@@ -560,7 +588,8 @@ func (g *Gateway) flushOthers(ctx context.Context, except *message.User) {
 
 // consume delivers what the room sends a member until it is closed. It
 // queues each message right away so the room never waits on deliver, as
-// deliver takes g.mu and the holder of g.mu may be waiting on the room.
+// deliver takes g.mu and the holder of g.mu may be waiting on the room. A
+// member too far behind is closed at once, even while deliver waits.
 func (g *Gateway) consume(c *server.Conn, user *message.User) {
 	var mu sync.Mutex
 	var queue []message.Message
@@ -572,6 +601,7 @@ func (g *Gateway) consume(c *server.Conn, user *message.User) {
 			if len(queue) >= maxQueued {
 				mu.Unlock()
 				user.Close()
+				c.CloseWithError(errDisconnected)
 				return
 			}
 			queue = append(queue, m)
@@ -672,6 +702,20 @@ func due(user *message.User, m message.Message) bool {
 // plain turns ssh-chat's terminal line breaks into newlines.
 func plain(text string) string {
 	return strings.TrimSpace(strings.ReplaceAll(text, message.Newline, "\n"))
+}
+
+// addrKey returns what a client's address counts against limits as: its IP,
+// or for IPv6 its /64, which one client may have all of. Only a WebSocket
+// client has an address; for any other it returns "".
+func addrKey(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	host, _, _ := net.SplitHostPort(addr.String())
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		return ip.Mask(net.CIDRMask(64, 128)).String()
+	}
+	return host
 }
 
 // connection is the sshd.Connection of an Apron client.
