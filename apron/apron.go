@@ -36,6 +36,13 @@ const (
 
 	// watchInterval is how often the gateway syncs with the room on its own.
 	watchInterval = time.Second
+
+	// settleGrace is how long settle waits for replies after its barrier.
+	settleGrace = 10 * time.Millisecond
+
+	// maxQueued is how many messages a member may fall behind before it is
+	// closed.
+	maxQueued = 1000
 )
 
 // Config of a Gateway.
@@ -467,8 +474,6 @@ func (g *Gateway) settle(ctx context.Context, user *message.User) error {
 	return g.flush(ctx, user)
 }
 
-const settleGrace = 10 * time.Millisecond
-
 // flush waits until what the room has sent a member so far is delivered.
 func (g *Gateway) flush(ctx context.Context, user *message.User) error {
 	b := &barrier{done: make(chan struct{})}
@@ -514,9 +519,6 @@ func (g *Gateway) flushOthers(ctx context.Context, except *message.User) {
 		}
 	}
 }
-
-// maxQueued is how many messages a member may fall behind before it is closed.
-const maxQueued = 1000
 
 // consume delivers what the room sends a member until it is closed. It
 // queues each message at once, so the room never waits for deliver, which
