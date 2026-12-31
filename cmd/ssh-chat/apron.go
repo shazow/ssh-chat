@@ -15,8 +15,8 @@ import (
 
 // apronBind is where --apron-bind serves the chat over Apron, at the root.
 type apronBind struct {
-	listen string // the address to listen on
-	domain string // with wss, the domain a certificate is got for
+	listen string // Address to listen on.
+	domain string // Domain to get a TLS certificate for, if any.
 }
 
 // parseApronBind reads --apron-bind: a host and port, such as
