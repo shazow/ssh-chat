@@ -21,7 +21,6 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/coder/websocket"
-	"github.com/shazow/rateio"
 	"golang.org/x/crypto/ssh"
 
 	sshchat "github.com/shazow/ssh-chat"
@@ -55,7 +54,6 @@ func newChat(t *testing.T) *testChat {
 	host := sshchat.NewHost(listener, auth)
 	go host.Serve()
 	gateway := New(Config{Host: host, Auth: auth, Version: "test"})
-	gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(100, time.Second) }
 	web := httptest.NewServer(gateway.Handler())
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -198,6 +196,16 @@ func post(t *testing.T, c *aprontest.Client, text string) protocol.MessageResult
 	return result
 }
 
+// say posts a line as a member, past the rate limit.
+func (c *testChat) say(name, line string) {
+	c.t.Helper()
+	member, ok := c.host.MemberByID(name)
+	if !ok {
+		c.t.Fatalf("no member %s", name)
+	}
+	c.host.HandleMsg(message.NewPublicMsg(line, member.User))
+}
+
 // run runs a command line, failing on an error reply.
 func run(t *testing.T, c *aprontest.Client, line string) {
 	t.Helper()
@@ -282,7 +290,7 @@ func TestChatBothWays(t *testing.T) {
 func TestCommandsAndPrivateMessages(t *testing.T) {
 	c := newChat(t)
 	alice := c.ssh("alice")
-	ada, you := c.signIn("ada")
+	ada, _ := c.signIn("ada")
 
 	// A command reply is a ~private notice, before the result.
 	if notices, err := ada.Command(within(t), "", "/names"); err != nil || !strings.Contains(strings.Join(notices, "\n"), "alice") {
@@ -311,22 +319,24 @@ func TestCommandsAndPrivateMessages(t *testing.T) {
 	run(t, ada, "/nope")
 	expect(t, ada, said("Err:"))
 
-	// me renames through ssh-chat, which normalizes the name.
-	me, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("Ada L")})
-	if err != nil || me.Name != "AdaL" || me.UserID != you.UserID || me.Status != protocol.StatusOnline {
+	// me renames through ssh-chat, which normalizes the name. Another
+	// guest, as ada is at the rate limit.
+	bea, you := c.signIn("bea")
+	me, err := bea.Me(within(t), protocol.MeParams{Name: protocol.To("Bea L")})
+	if err != nil || me.Name != "BeaL" || me.UserID != you.UserID || me.Status != protocol.StatusOnline {
 		t.Fatalf("me: %+v %v", me, err)
 	}
-	alice.expect("ada is now known as AdaL")
+	alice.expect("bea is now known as BeaL")
 
 	// /nick sent as a command updates the connection's identity too.
-	run(t, ada, "/nick ada2")
-	expect(t, ada, func(u protocol.UserUpdate) bool { return u.You.Name == "ada2" })
+	run(t, bea, "/nick bea2")
+	expect(t, bea, func(u protocol.UserUpdate) bool { return u.You.Name == "bea2" })
 
 	// Mentions are written as names for SSH users.
 	alice.say("ping")
-	aliceID := expect(t, ada, said("ping")).From.UserID
-	call[protocol.MessageResult](t, ada, "message", protocol.MessageParams{Body: protocol.Body{Text: "@" + aliceID + " pong", Mentions: []string{aliceID}}})
-	alice.expect("ada2: alice pong")
+	aliceID := expect(t, bea, said("ping")).From.UserID
+	call[protocol.MessageResult](t, bea, "message", protocol.MessageParams{Body: protocol.Body{Text: "@" + aliceID + " pong", Mentions: []string{aliceID}}})
+	alice.expect("bea2: alice pong")
 }
 
 func TestOpsAndPolicy(t *testing.T) {
@@ -600,7 +610,7 @@ func TestHistoryFollowsTheBuffer(t *testing.T) {
 	ada, _ := c.signIn("ada")
 	lower := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{}).HistoryLogID
 	for i := range 25 {
-		post(t, ada, fmt.Sprintf("line %d", i))
+		c.say("ada", fmt.Sprintf("line %d", i))
 	}
 	page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{Limit: 5})
 	if !page.More || len(logIDs(page)) != 5 {
@@ -652,7 +662,7 @@ func TestHistoryKeepsMembersAsTheBufferDrops(t *testing.T) {
 	ada, _ := c.signIn("ada")
 	member(t, ada, "ada", true)
 	for i := range 25 {
-		post(t, ada, fmt.Sprintf("line %d", i))
+		c.say("ada", fmt.Sprintf("line %d", i))
 	}
 	full := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
 	lower := full.HistoryLogID
@@ -675,7 +685,7 @@ func TestHistoryKeepsMembersAsTheBufferDrops(t *testing.T) {
 	// Once the buffer passes the record, another takes its place, and the
 	// log's lower bound never moves back.
 	for i := range 25 {
-		post(t, ada, fmt.Sprintf("more %d", i))
+		c.say("ada", fmt.Sprintf("more %d", i))
 		page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
 		if page.HistoryLogID < lower {
 			t.Fatalf("history_log_id moved back: %s -> %s", lower, page.HistoryLogID)
@@ -1037,12 +1047,14 @@ func TestControlCharactersRefused(t *testing.T) {
 	}
 }
 
+// Each member may post three lines in three seconds, as over SSH.
 func TestRateLimited(t *testing.T) {
 	c := newChat(t)
-	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(1, time.Minute) }
 	ada, _ := c.signIn("ada")
 	post(t, ada, "one")
-	_, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: "two"}})
+	post(t, ada, "two")
+	post(t, ada, "three")
+	_, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: "four"}})
 	if !errors.Is(err, protocol.ErrRetryAfter) {
 		t.Fatalf("over the limit: %v, want retry_after", err)
 	}
@@ -1054,7 +1066,6 @@ func TestRateLimited(t *testing.T) {
 // A change of name or status counts against the rate limit.
 func TestMeRateLimited(t *testing.T) {
 	c := newChat(t)
-	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(2, time.Minute) }
 	ada, _ := c.signIn("ada")
 	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada2")}); err != nil {
 		t.Fatalf("rename: %v", err)
@@ -1065,8 +1076,11 @@ func TestMeRateLimited(t *testing.T) {
 	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada2"), Status: protocol.To(statusAway)}); err != nil {
 		t.Fatalf("no change: %v", err)
 	}
-	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada3")}); !errors.Is(err, protocol.ErrRetryAfter) {
-		t.Fatalf("a third change at a rate of two: %v", err)
+	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada3")}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada4")}); !errors.Is(err, protocol.ErrRetryAfter) {
+		t.Fatalf("a fourth change at a rate of three: %v", err)
 	}
 }
 
@@ -1074,7 +1088,6 @@ func TestMeRateLimited(t *testing.T) {
 // counts against the rate limit.
 func TestMessagePostedWholeOrRefused(t *testing.T) {
 	c := newChat(t)
-	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(3, time.Minute) }
 	ada, you := c.signIn("ada")
 	bob := c.ssh("bob")
 	long := strings.Repeat("x", sshchat.MaxInputLength+1)
