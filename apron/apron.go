@@ -104,7 +104,6 @@ func New(config Config) *Gateway {
 		host:    config.Host,
 		auth:    config.Auth,
 		version: config.Version,
-		hostKey: marshal(config.HostKey),
 		userIDs: make(map[*message.User]string),
 		users:   make(map[string]*message.User),
 		exts:    make(map[*message.User]apron.Ext),
@@ -114,6 +113,9 @@ func New(config Config) *Gateway {
 		linkLimiter: func() rateio.Limiter { return rateio.NewSimpleLimiter(15, 3*time.Second) },
 		linkLimits:  make(map[string]rateio.Limiter),
 		throttled:   make(map[string]time.Time),
+	}
+	if config.HostKey != nil {
+		g.hostKey = config.HostKey.Marshal()
 	}
 	g.room = config.Room
 	if g.room == "" {

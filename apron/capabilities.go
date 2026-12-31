@@ -26,20 +26,16 @@ func (g *Gateway) userIDLocked(user *message.User) string {
 		return id
 	}
 	id := g.keyID(user)
-	if id == "" || g.inRoom(g.users[id]) {
+	if other := g.users[id]; other != nil {
+		if _, ok := g.host.Member(other); ok {
+			id = ""
+		}
+	}
+	if id == "" {
 		id = randomID()
 	}
 	g.userIDs[user], g.users[id] = id, user
 	return id
-}
-
-// inRoom reports whether user is a member of the room.
-func (g *Gateway) inRoom(user *message.User) bool {
-	if user == nil {
-		return false
-	}
-	_, ok := g.host.Member(user)
-	return ok
 }
 
 // idEncoding is lowercase base32, which a mention can hold.
@@ -56,14 +52,6 @@ func (g *Gateway) keyID(user *message.User) string {
 	h.Write(g.hostKey)
 	h.Write(k.PublicKey().Marshal())
 	return "u" + idEncoding.EncodeToString(h.Sum(nil)[:10])
-}
-
-// marshal returns key in the SSH wire format, or nil for no key.
-func marshal(key ssh.PublicKey) []byte {
-	if key == nil {
-		return nil
-	}
-	return key.Marshal()
 }
 
 // randomID returns a random user_id, in keyID's form.
