@@ -46,7 +46,6 @@
 package apron
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -83,23 +82,17 @@ const statusAway apron.Status = "away"
 type Config struct {
 	Host *sshchat.Host
 	Auth *sshchat.Auth
-	// History is the room's history buffer, such as Host.HistoryBuffer():
-	// the log that Apron clients page with history.
-	History *message.History
 	// Version is ssh-chat's, for the server frame.
 	Version string
 	// Room is the room_id of ssh-chat's room: DefaultRoom when empty, and
 	// else a valid ID (apron.ValidID).
 	Room string
-	// watchInterval, a test's, replaces the default watchInterval.
-	watchInterval time.Duration
 }
 
 // Gateway is an Apron server for an ssh-chat Host.
 type Gateway struct {
 	host    *sshchat.Host
 	auth    *sshchat.Auth
-	history *message.History
 	version string
 	server  *server.Server
 	clock   server.Clock
@@ -150,15 +143,11 @@ func New(config Config) *Gateway {
 	g := &Gateway{
 		host:    config.Host,
 		auth:    config.Auth,
-		history: config.History,
 		version: config.Version,
 		userIDs: make(map[*message.User]string),
 		users:   make(map[string]*message.User),
 		members: make(map[*message.User]*server.Conn),
 		limiter: func() rateio.Limiter { return rateio.NewSimpleLimiter(3, 3*time.Second) },
-	}
-	if g.history == nil {
-		g.history = message.NewHistory(0)
 	}
 	g.room = config.Room
 	if g.room == "" {
@@ -194,13 +183,13 @@ func New(config Config) *Gateway {
 	g.mu.Lock()
 	g.syncLocked()
 	g.mu.Unlock()
-	go g.watch(cmp.Or(config.watchInterval, watchInterval))
+	go g.watch(watchInterval)
 	return g
 }
 
 // watchInterval is how often the gateway looks at the room while no Apron
 // client gives it a reason to.
-const watchInterval = time.Second
+var watchInterval = time.Second
 
 // watch keeps up with the room while nobody is connected over Apron, so that
 // a join or leave is recognized while its member is still known.
@@ -550,14 +539,6 @@ func (g *Gateway) Me(ctx context.Context, c *server.Conn, p apron.MeParams, repl
 	}
 	// The complete object, with what the request cleared (§3.3.2).
 	return reply.Send(you.CompleteWith(before, published...))
-}
-
-// check applies ssh-chat's limits on input.
-func (g *Gateway) check(s *session, line string) error {
-	if err := checkLine(line); err != nil {
-		return err
-	}
-	return checkRate(s, 1)
 }
 
 // checkLine refuses a line longer than ssh-chat takes, or with control

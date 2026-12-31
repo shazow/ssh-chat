@@ -80,7 +80,10 @@ func (g *Gateway) before(_ context.Context, call *commands.Call) error {
 	if strings.ContainsAny(text, "\r\n") {
 		return apron.InvalidParams("A command is one line")
 	}
-	if err := g.check(s, text); err != nil {
+	if err := checkLine(text); err != nil {
+		return err
+	}
+	if err := checkRate(s, 1); err != nil {
 		return err
 	}
 	call.Data = text
