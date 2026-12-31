@@ -62,10 +62,6 @@ type Gateway struct {
 	roomLogID   protocol.LogID
 	topic       string
 
-	// Test hooks.
-	afterAuth     func(*server.Conn)
-	beforeDeliver func(*server.Conn, message.Message)
-
 	mu      sync.Mutex
 	userIDs map[*message.User]string
 	users   map[string]*message.User
@@ -187,9 +183,6 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 		err = reply.Send(protocol.AuthResult{You: you.CompleteWith(protocol.User{}, published...)}, others...)
 	}
 	g.mu.Unlock()
-	if g.afterAuth != nil {
-		g.afterAuth(c)
-	}
 	return err
 }
 
@@ -579,9 +572,6 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *protocol.Log
 	if b, ok := m.(*barrier); ok {
 		close(b.done)
 		return
-	}
-	if g.beforeDeliver != nil {
-		g.beforeDeliver(c, m)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
