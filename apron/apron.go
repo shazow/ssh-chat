@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -327,7 +326,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	}
 	s, _ := c.Data().(*session)
 	var lines []string
-	for line := range strings.SplitSeq(strings.ReplaceAll(g.withNames(p.Body), "\r\n", "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.ReplaceAll(p.Body.Text, "\r\n", "\n"), "\n") {
 		if line = strings.TrimRight(line, " \t"); line != "" {
 			lines = append(lines, line)
 		}
@@ -348,7 +347,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	var posted []message.PublicMsg
 	var err error
 	for _, line := range lines {
-		m := message.NewPublicMsg(line, s.user)
+		m := message.NewPublicMsg(g.withNames(protocol.Body{Text: line, Mentions: p.Body.Mentions}), s.user)
 		if !p.ReplyTo.IsZero() && len(posted) == 0 {
 			g.mu.Lock()
 			g.log.replyTo[keyOf(m)] = p.ReplyTo
@@ -453,10 +452,14 @@ func checkRate(s *session, lines int) error {
 // withNames returns a body's text with mentions written as names, as SSH
 // users write them.
 func (g *Gateway) withNames(body protocol.Body) string {
+	mentioned := make(map[string]bool, len(body.Mentions))
+	for _, id := range body.Mentions {
+		mentioned[id] = true
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return writeMentions(body.Text, func(userID string) (string, bool) {
-		if user := g.users[userID]; user != nil && slices.Contains(body.Mentions, userID) {
+		if user := g.users[userID]; user != nil && mentioned[userID] {
 			return user.Name(), true
 		}
 		return "", false
