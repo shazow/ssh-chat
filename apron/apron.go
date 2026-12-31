@@ -84,7 +84,7 @@ type Gateway struct {
 	guests  int
 	log     logState
 
-	// signIns counts guests' sign-ins by address since signInsSince.
+	// signIns counts guests' sign-ins by addrKey since signInsSince.
 	signIns      map[string]int
 	signInsSince time.Time
 }
@@ -208,20 +208,19 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 	return err
 }
 
-// checkSignIn counts a guest's sign-in against its address's limit. Only a
-// WebSocket client has an address.
+// checkSignIn counts a guest's sign-in against its address's limit.
 func (g *Gateway) checkSignIn(addr net.Addr) error {
-	if addr == nil {
+	key := addrKey(addr)
+	if key == "" {
 		return nil
 	}
-	ip, _, _ := net.SplitHostPort(addr.String())
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if time.Since(g.signInsSince) > signInWindow {
 		g.signIns, g.signInsSince = make(map[string]int), time.Now()
 	}
-	g.signIns[ip]++
-	if g.signIns[ip] > maxSignIns {
+	g.signIns[key]++
+	if g.signIns[key] > maxSignIns {
 		return protocol.RetryAfter("Too many sign-ins from your address", time.Until(g.signInsSince.Add(signInWindow)))
 	}
 	return nil
@@ -672,6 +671,20 @@ func due(user *message.User, m message.Message) bool {
 // plain turns ssh-chat's terminal line breaks into newlines.
 func plain(text string) string {
 	return strings.TrimSpace(strings.ReplaceAll(text, message.Newline, "\n"))
+}
+
+// addrKey returns what a client's address counts against limits as: its IP,
+// or for IPv6 its /64, which one client may have all of. Only a WebSocket
+// client has an address; for any other it returns "".
+func addrKey(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	host, _, _ := net.SplitHostPort(addr.String())
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		return ip.Mask(net.CIDRMask(64, 128)).String()
+	}
+	return host
 }
 
 // connection is the sshd.Connection of an Apron client.

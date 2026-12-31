@@ -396,6 +396,14 @@ func TestSignInsLimited(t *testing.T) {
 			t.Fatalf("a sign-in past the limit: %v", err)
 		}
 	}
+
+	// An IPv6 client may have a whole /64.
+	for i := range maxSignIns + 1 {
+		err := c.gateway.checkSignIn(&net.TCPAddr{IP: net.ParseIP(fmt.Sprintf("2001:db8::%x", i+1))})
+		if i == maxSignIns && !errors.Is(err, protocol.ErrRetryAfter) {
+			t.Fatalf("a sign-in past the limit from the same /64: %v", err)
+		}
+	}
 }
 
 func TestAllowlistKeepsApronOut(t *testing.T) {
