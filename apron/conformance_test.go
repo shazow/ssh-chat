@@ -11,5 +11,5 @@ import (
 // accepts (16 KiB messages) end with a WARN of the limit, not a failure.
 func TestConformance(t *testing.T) {
 	c := newChat(t)
-	conformance.Run(t, conformance.Config{Server: c.gateway.Server()})
+	conformance.Run(t, conformance.Config{Server: c.gateway.server})
 }

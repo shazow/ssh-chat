@@ -33,16 +33,6 @@
 //
 // Sign-in is as a guest, only while ssh-chat lets in anonymous users: an
 // allowlist, a passphrase, or --require-pubkey keeps Apron clients out.
-//
-// A bot (package apron/bot) runs on the gateway's Server: a Local
-// connection is a member from the start, named as it asks, or as a guest
-// when the name is taken, with a user_id of the gateway's own, which the
-// server tells it of (Bot.Identity); its Data is the gateway's.
-//
-//	local := gateway.Server().Dialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}})
-//	echo, err := bot.Start(local, bot.Options{
-//		OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) { ... },
-//	})
 package apron
 
 import (
@@ -168,7 +158,6 @@ func New(config Config) *Gateway {
 		Rooms:        g,
 		History:      g,
 		Status:       g,
-		OnConnect:    g.connected,
 		OnDisconnect: g.disconnected,
 		// Any web app may connect, as apps outside a browser do: sign-in
 		// is as a guest, with nothing of a visitor's for a page to use.
@@ -207,11 +196,6 @@ func (g *Gateway) watch(interval time.Duration) {
 		}
 	}
 }
-
-// Server is the gateway's protocol server, made with its configuration
-// (server.New), for Local connections, such as bots' (see the package
-// documentation), and methods of a program's own (server.Server.Handle).
-func (g *Gateway) Server() *server.Server { return g.server }
 
 // Handler serves the WebSocket at the root. A browser that opens it goes
 // to Apron's link page with its address, where it chooses an app to open
@@ -286,40 +270,6 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p apron.AuthParams, 
 	g.mu.Unlock()
 	if g.afterAuth != nil {
 		g.afterAuth(c)
-	}
-	return err
-}
-
-// connected admits a Local connection (server.Server.Local), such as a bot's
-// (apron/bot), which opens signed in as the user it asks to be: its member
-// joins the room as an Apron client's does when it signs in, named as the
-// user is, or as a guest when the name is taken, and the connection
-// becomes the member's user, with the gateway's user_id, which the server
-// tells it of. The program that opens it is the server's own, so an allowlist or
-// a ban does not keep it out. A network connection signs in with auth
-// instead.
-func (g *Gateway) connected(ctx context.Context, c *server.Conn) error {
-	if !c.Local() {
-		return nil
-	}
-	u := c.Identity()
-	name := u.Name
-	if name == "" {
-		name = u.UserID
-	}
-	user, err := g.admit(ctx, c, &connection{conn: c, name: name, client: "apron local"})
-	if err != nil {
-		return err // OnDisconnect undoes what admit did.
-	}
-	// What a sign-in would send: frames sent while the server opens the
-	// connection go after its server frame, and the user, which the server
-	// tells it of.
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	you, others, err := g.signInLocked(user)
-	if err == nil {
-		c.SetIdentity(you)
-		c.Send(others...)
 	}
 	return err
 }
