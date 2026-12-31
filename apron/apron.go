@@ -43,8 +43,10 @@ const (
 	// closed.
 	maxQueued = 1000
 
-	// maxConnections is how many clients may be connected at once.
-	maxConnections = 1000
+	// maxConnections is how many clients may be connected at once, and
+	// maxAddrConnections how many of them from one address.
+	maxConnections     = 1000
+	maxAddrConnections = 20
 
 	// maxSignIns is how many times guests may sign in from one address in
 	// signInWindow, as each sign-in announces a join.
@@ -84,7 +86,9 @@ type Gateway struct {
 	guests  int
 	log     logState
 
-	// signIns counts guests' sign-ins by addrKey since signInsSince.
+	// conns counts the connections from each address, and signIns guests'
+	// sign-ins since signInsSince, both by addrKey.
+	conns        map[string]int
 	signIns      map[string]int
 	signInsSince time.Time
 }
@@ -98,6 +102,7 @@ func New(config Config) *Gateway {
 		userIDs: make(map[*message.User]string),
 		users:   make(map[string]*message.User),
 		members: make(map[*message.User]*server.Conn),
+		conns:   make(map[string]int),
 	}
 	g.room = config.Room
 	if g.room == "" {
@@ -118,6 +123,7 @@ func New(config Config) *Gateway {
 		Rooms:        g,
 		History:      g,
 		Status:       g,
+		OnConnect:    g.connected,
 		OnDisconnect: g.disconnected,
 		// Sign-in is as a guest, so any web page may connect.
 		CheckOrigin:    server.AnyOrigin,
@@ -206,6 +212,21 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 	}
 	g.mu.Unlock()
 	return err
+}
+
+// connected counts a connection against its address's limit.
+func (g *Gateway) connected(_ context.Context, c *server.Conn) error {
+	key := addrKey(c.RemoteAddr())
+	if key == "" {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.conns[key]++
+	if g.conns[key] > maxAddrConnections {
+		return protocol.RetryAfter("Too many connections from your address", 30*time.Second)
+	}
+	return nil
 }
 
 // checkSignIn counts a guest's sign-in against its address's limit.
@@ -306,6 +327,14 @@ func (g *Gateway) signInLocked(user *message.User) (protocol.User, []protocol.Fr
 }
 
 func (g *Gateway) disconnected(c *server.Conn) {
+	if key := addrKey(c.RemoteAddr()); key != "" {
+		g.mu.Lock()
+		g.conns[key]--
+		if g.conns[key] == 0 {
+			delete(g.conns, key)
+		}
+		g.mu.Unlock()
+	}
 	s, ok := c.Data().(*session)
 	if !ok {
 		return
