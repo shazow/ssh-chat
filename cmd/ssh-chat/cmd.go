@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"os/user"
 	"strings"
+	"time"
 
 	"github.com/alexcesaro/log"
 	"github.com/alexcesaro/log/golog"
@@ -199,13 +200,14 @@ func main() {
 		if err != nil {
 			fail(9, "Invalid --apron-bind %q: %v\n", options.ApronBind, err)
 		}
-		gateway := apron.New(apron.Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: Version, Room: bind.room()})
+		gateway := apron.New(apron.Config{Host: host, Auth: auth, Version: Version, Room: bind.room()})
 		apronListener, err := bind.open()
 		if err != nil {
-			fail(9, "Failed to listen for Apron on socket: %v\n", err)
+			fail(10, "Failed to listen for apron.chat on socket: %v\n", err)
 		}
+		server := &http.Server{Handler: gateway.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() {
-			fmt.Fprintln(os.Stderr, (&http.Server{Handler: gateway.Handler()}).Serve(apronListener))
+			fmt.Fprintln(os.Stderr, server.Serve(apronListener))
 		}()
 	}
 

@@ -13,16 +13,9 @@ import (
 	"github.com/shazow/ssh-chat/chat"
 )
 
-// Commands (§4.1) are ssh-chat's: the gateway's Router knows each command
-// that ssh-chat's /help lists, with its usage and help, for clients that
-// list commands (ext:command_list), and runs every command line, known or
-// not, as the member typed it. ssh-chat decides what it does, and who may
-// do it: the Router makes none of its own checks of a command, only those
-// of every input line (Gateway.before), and /help is ssh-chat's own.
-
-// newRouter returns a Router of ssh-chat's commands.
+// newRouter returns a Router that lists the commands of ssh-chat's /help,
+// and runs every command line as if typed over SSH, for ssh-chat to check.
 func (g *Gateway) newRouter(registry chat.Commands) *commands.Router {
-	// ssh-chat checks every command, and says what is wrong with it.
 	r := &commands.Router{Before: g.before, Fallback: g.forward, SkipChecks: commands.CheckAll}
 	r.MustAdd(commands.Command{
 		Name:  "help",
@@ -31,8 +24,7 @@ func (g *Gateway) newRouter(registry chat.Commands) *commands.Router {
 	})
 	var listed []*chat.Command
 	for prefix, cmd := range registry {
-		// As ssh-chat's /help: aliases and commands without help are
-		// not listed, though they run.
+		// Like /help, leave out aliases and commands without help.
 		if prefix == cmd.Prefix && cmd.Help != "" && prefix != "/help" {
 			listed = append(listed, cmd)
 		}
@@ -45,7 +37,6 @@ func (g *Gateway) newRouter(registry chat.Commands) *commands.Router {
 			Group: commands.GroupAll,
 		}
 		if strings.Contains(cmd.PrefixHelp, "USER") {
-			// A mention is written as the member's name (withNames).
 			form.Uses = []string{commands.FieldMentions}
 		}
 		if cmd.Op {
@@ -57,30 +48,31 @@ func (g *Gateway) newRouter(registry chat.Commands) *commands.Router {
 			Forms: []commands.Form{form},
 			Run:   g.forward,
 		}); err != nil {
-			// A name the Router does not take still runs, unlisted.
-			continue
+			continue // Unlisted, but still runs.
 		}
 	}
 	return r
 }
 
-// isOp reports whether the connection's member is an op, who may use op
-// commands: in a listing, which is all the Router asks it for.
+// isOp reports whether the connection's member is an op, to list op
+// commands.
 func (g *Gateway) isOp(_ context.Context, c *server.Conn, _ string) bool {
 	s, ok := c.Data().(*session)
 	return ok && g.host.IsOp(s.user)
 }
 
-// before checks a command line as ssh-chat checks a line of input, once
-// its mentions are written as names, which is the line that runs: the
-// call's Data.
+// before checks a command line as a line of input, with mentions written as
+// names, and keeps it in the call's Data.
 func (g *Gateway) before(_ context.Context, call *commands.Call) error {
 	s, _ := call.Conn.Data().(*session)
 	text := strings.TrimSpace(g.withNames(call.Params.Body))
 	if strings.ContainsAny(text, "\r\n") {
 		return apron.InvalidParams("A command is one line")
 	}
-	if err := g.check(s, text); err != nil {
+	if err := checkLine(text); err != nil {
+		return err
+	}
+	if err := checkRate(s, 1); err != nil {
 		return err
 	}
 	call.Data = text
@@ -88,19 +80,15 @@ func (g *Gateway) before(_ context.Context, call *commands.Call) error {
 	return nil
 }
 
-// forward runs a command line as the member typed it, and answers once
-// what it sends the member has been delivered.
+// forward runs a command line, and replies once its replies are delivered.
 func (g *Gateway) forward(ctx context.Context, call *commands.Call) error {
 	s, _ := call.Conn.Data().(*session)
 	line, _ := call.Data.(string)
 	if err := g.start(s, line); err != nil {
 		return err
 	}
-	// The command has run; what it sends the member is still on its way,
-	// and comes before the result (§1, §4.1). Waiting for it can take a
-	// while, so the result is sent later, and the connection goes on with
-	// its next request meanwhile. ctx is the connection's, which ends with
-	// it.
+	// Waiting can take a while, so reply later, and let the connection go on
+	// with its next request.
 	if err := call.Reply.Later(); err != nil {
 		return err
 	}

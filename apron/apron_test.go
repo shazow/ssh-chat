@@ -18,7 +18,6 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
-	"github.com/apron-chat/apron-server-go/apron/bot"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/coder/websocket"
@@ -29,6 +28,9 @@ import (
 	"github.com/shazow/ssh-chat/chat/message"
 	"github.com/shazow/ssh-chat/sshd"
 )
+
+// Sync often, so that tests soon see changes only the watch notices.
+func init() { watchInterval = 10 * time.Millisecond }
 
 // testChat is an ssh-chat Host with the gateway in front of it.
 type testChat struct {
@@ -55,9 +57,7 @@ func newChat(t *testing.T) *testChat {
 	}
 	host := sshchat.NewHost(listener, auth)
 	go host.Serve()
-	// The watch runs often, so that a test sees a change it alone notices,
-	// such as of a member's op, soon.
-	gateway := New(Config{Host: host, Auth: auth, History: host.HistoryBuffer(), Version: "test", watchInterval: 10 * time.Millisecond})
+	gateway := New(Config{Host: host, Auth: auth, Version: "test"})
 	gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(100, time.Second) }
 	web := httptest.NewServer(gateway.Handler())
 	t.Cleanup(func() {
@@ -73,15 +73,14 @@ func newChat(t *testing.T) *testChat {
 	}
 }
 
-// within returns a context that ends a wait for a frame or a line.
+// within returns a context for a wait.
 func within(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
 	return ctx
 }
 
-// sshUser is an SSH client in bot mode: no echo, no colors, one line per
-// message.
+// sshUser is an SSH client in bot mode.
 type sshUser struct {
 	t     *testing.T
 	in    interface{ Write([]byte) (int, error) }
@@ -94,8 +93,7 @@ func (c *testChat) ssh(name string) *sshUser {
 	return c.sshWith(name, sshd.NewClientConfig(name))
 }
 
-// sshOp connects an SSH user with a key that ssh-chat makes op, and waits
-// for its join.
+// sshOp connects an SSH user who is op, and waits for its join.
 func (c *testChat) sshOp(name string) *sshUser {
 	c.t.Helper()
 	key, err := sshd.NewRandomSigner(1024)
@@ -160,11 +158,10 @@ func (u *sshUser) expect(want string) string {
 
 func guest(name string) apron.AuthParams { return apron.AuthParams{Scheme: "guest", Name: name} }
 
-// signIn connects an Apron client to the gateway's Server, in process, and
-// signs it in as a guest.
+// signIn connects an Apron client as a guest.
 func (c *testChat) signIn(name string) (*aprontest.Client, apron.User) {
 	c.t.Helper()
-	client, you := aprontest.SignIn(c.t, c.gateway.Server(), guest(name))
+	client, you := aprontest.SignIn(c.t, c.gateway.server, guest(name))
 	return client, you.User
 }
 
@@ -178,9 +175,8 @@ func call[T any](t *testing.T, c *aprontest.Client, method string, params any) T
 	return result
 }
 
-// expect waits for the first notification of T that match accepts, any
-// when match is nil, and fails when none comes. The frames before it stay
-// for later expects.
+// expect waits for a notification that match accepts, or any if match is
+// nil. Frames before it are kept for later.
 func expect[T apron.Notification](t *testing.T, c *aprontest.Client, match func(T) bool) T {
 	t.Helper()
 	n, err := aprontest.Expect(within(t), c, match)
@@ -205,15 +201,14 @@ func post(t *testing.T, c *aprontest.Client, text string) apron.MessageResult {
 	return result
 }
 
-// run runs a command line, failing on an error reply. Its notices stay for
-// expect.
+// run runs a command line, failing on an error reply.
 func run(t *testing.T, c *aprontest.Client, line string) {
 	t.Helper()
 	call[apron.CommandResult](t, c, "command", apron.CommandParams{Body: apron.Body{Text: line}})
 }
 
-// member waits for a room_update with a membership of the user named name,
-// and returns the user.
+// member waits for a membership of the user named name, and returns the
+// user.
 func member(t *testing.T, c *aprontest.Client, name string, joined bool) apron.User {
 	t.Helper()
 	var user apron.User
@@ -231,9 +226,8 @@ func member(t *testing.T, c *aprontest.Client, name string, joined bool) apron.U
 	return user
 }
 
-// roles waits for a user notification that carries userID's roles, as
-// role, "you" or "new", and returns them: [] for roles taken away, which a
-// decoded object names in Cleared (§3.3.1).
+// roles waits for a user notification with userID's roles, in its "you" or
+// "new" field, and returns them, empty if cleared.
 func roles(t *testing.T, c *aprontest.Client, role, userID string) []string {
 	t.Helper()
 	var got []string
@@ -256,8 +250,7 @@ func TestChatBothWays(t *testing.T) {
 	if you.Name != "ada" || you.Status != apron.StatusOnline {
 		t.Fatalf("auth: %+v", you)
 	}
-	// The others in the room, with their statuses, follow the result
-	// (§4.5.4).
+	// The others in the room follow the result.
 	expect(t, ada, func(u apron.UserUpdate) bool { return u.New.Name == "alice" && u.New.Status == apron.StatusOnline })
 	alice.expect("ada joined")
 	// A join is a membership, not a message.
@@ -280,7 +273,6 @@ func TestChatBothWays(t *testing.T) {
 	// A rename keeps the user_id.
 	alice.say("/nick alicia")
 	expect(t, ada, said("alice is now known as alicia"))
-	// (A third line: ssh-chat lets in three in three seconds.)
 	alice.say("/me waves")
 	got = expect(t, ada, said("waves"))
 	if got.From.UserID != aliceID || got.From.Name != "alicia" {
@@ -367,8 +359,7 @@ func TestOpsAndPolicy(t *testing.T) {
 		t.Fatalf("the connection stayed open after the kick: %v", err)
 	}
 
-	// Banned by address: a new Apron client from it is refused. (A client
-	// in process has no address: this one comes over the WebSocket.)
+	// Banned by address. Only a WebSocket client has an address.
 	c.auth.BanAddr(&net.TCPAddr{IP: net.ParseIP("127.0.0.1")}, time.Minute)
 	banned, err := aprontest.Dial(within(t), c.wsURL)
 	if err != nil {
@@ -383,7 +374,7 @@ func TestOpsAndPolicy(t *testing.T) {
 func TestAllowlistKeepsApronOut(t *testing.T) {
 	c := newChat(t)
 	c.auth.SetAllowlistMode(true)
-	if _, err := aprontest.Connect(t, c.gateway.Server()).Auth(within(t), guest("ada")); !errors.Is(err, apron.ErrDenied) {
+	if _, err := aprontest.Connect(t, c.gateway.server).Auth(within(t), guest("ada")); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("allowlist: %v", err)
 	}
 }
@@ -429,25 +420,22 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 		t.Fatalf("history: %+v", page)
 	}
 
-	// Away is a status, both ways; a change carries what changed, and
-	// leaves out the name.
+	// Away is a status, both ways. A change leaves out the name.
 	op.say("/away lunch")
 	expect(t, ada, func(u apron.UserUpdate) bool {
 		return u.New.UserID == opID && u.New.Status == statusAway && u.New.Name == "" && !slices.Contains(u.New.Cleared, "name")
 	})
 	you, err := ada.Me(within(t), apron.MeParams{Status: apron.To(statusAway)})
-	// The result is complete, with roles: [] for a member who is no op
-	// (§3.3.1).
+	// The result is complete, with roles: [].
 	if err != nil || you.Status != "away" || you.Name != "ada" || !slices.Contains(you.Cleared, "roles") {
 		t.Fatalf("me status: %+v %v", you, err)
 	}
 	op.expect("ada has gone away")
-	// A status the server does not offer is not an error: the server
-	// keeps one it does (§4.5.1), here back from away.
+	// A status the server does not offer is online.
 	if you, err := ada.Me(within(t), apron.MeParams{Status: apron.To(apron.StatusDND)}); err != nil || you.Status != apron.StatusOnline {
 		t.Fatalf("an unoffered status was kept: %+v %v", you, err)
 	}
-	// Mutes change nothing here, but are told back (§4.5.3).
+	// Mutes change nothing, but are told back.
 	call[apron.OK](t, ada, "status", map[string]any{"mute": true})
 	if mute := expect[apron.StatusUpdate](t, ada, nil); mute.Mute != (apron.Mute{State: apron.Muted}) {
 		t.Fatalf("status: %+v", mute)
@@ -459,8 +447,7 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	if _, err := ada.Call(within(t), "room_leave", kick); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("a non-op removed someone: %v", err)
 	}
-	// The op's fourth line in three seconds, which ssh-chat's SSH input
-	// limit would refuse, runs as if typed, past the limit.
+	// Past the op's SSH rate limit.
 	opMember, _ := c.host.MemberByID("op")
 	c.host.HandleMsg(message.ParseInput("/op ada", opMember.User))
 	expect(t, ada, said("Made op"))
@@ -468,7 +455,7 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	op.expect("bob was kicked by ada")
 	member(t, ada, "bob", false)
 
-	// One room: creating others is refused; leaving it is disconnecting.
+	// There is one room, which can't be changed or left.
 	for method, p := range map[string]any{
 		"room_set":   map[string]any{"title": "another"},
 		"room_leave": apron.RoomLeaveParams{RoomID: DefaultRoom},
@@ -489,9 +476,8 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	call[apron.OK](t, ada, "room_join", apron.RoomJoinParams{RoomID: DefaultRoom})
 }
 
-// room_list's room_id overrides parent_room_id (§4.2.1): the room is
-// listed whatever parent it names; without room_id, the room's threads,
-// which it has none of, are listed for its parent.
+// room_list's room_id overrides parent_room_id, and the room has no
+// threads.
 func TestRoomListRoomIDOverridesParent(t *testing.T) {
 	c := newChat(t)
 	ada, _ := c.signIn("ada")
@@ -506,9 +492,7 @@ func TestRoomListRoomIDOverridesParent(t *testing.T) {
 	}
 }
 
-// room_list's users are those of the rooms it lists (§4.2.1): none for the
-// room's threads, which it has none of, nor for rooms not joined, which
-// every connection has joined.
+// room_list's users are those of the rooms it lists.
 func TestRoomListUsersOfTheRoomsListed(t *testing.T) {
 	c := newChat(t)
 	ada, _ := c.signIn("ada")
@@ -526,9 +510,8 @@ func TestRoomListUsersOfTheRoomsListed(t *testing.T) {
 	}
 }
 
-// A change of the room's topic gives the room a new record, which every
-// connection gets as room_update updated, and history still starts at the
-// room's creation.
+// A change of topic gives the room a new record, which every connection
+// gets.
 func TestTopicChangeUpdatesRoom(t *testing.T) {
 	c := newChat(t)
 	ada, _ := c.signIn("ada")
@@ -537,7 +520,7 @@ func TestTopicChangeUpdatesRoom(t *testing.T) {
 		t.Fatalf("room_list: %+v", before)
 	}
 	c.host.SetTopic("Deploys today")
-	// The gateway sees the change at its next sync, such as a message's.
+	// The gateway sees the change at its next sync.
 	post(t, ada, "hi")
 	room := expect(t, ada, func(u apron.RoomUpdate) bool { return len(u.Updated) == 1 }).Updated[0]
 	if room.Description != "Deploys today" || room.LogID <= before.Joined[0].LogID || room.HistoryLogID != before.Joined[0].HistoryLogID {
@@ -548,8 +531,7 @@ func TestTopicChangeUpdatesRoom(t *testing.T) {
 	}
 }
 
-// watched waits until the gateway has recorded the join of the member
-// named name, as its watch does while nobody is connected over Apron.
+// watched waits until the gateway has seen name join.
 func (c *testChat) watched(name string) {
 	c.t.Helper()
 	ctx := within(c.t)
@@ -595,7 +577,7 @@ func TestJoinsWhileNobodyIsConnectedOverApron(t *testing.T) {
 	}
 }
 
-// logIDs returns the log_ids of a history result's records, in order.
+// logIDs returns the sorted log_ids of a history result's records.
 func logIDs(page apron.HistoryResult) []apron.LogID {
 	var ids []apron.LogID
 	for _, r := range page.Rooms {
@@ -635,8 +617,7 @@ func TestHistoryFollowsTheBuffer(t *testing.T) {
 		t.Fatalf("latest: %s %+v", full.LatestLogID, last)
 	}
 
-	// Paging forward from the start, a few records at a time, gives the
-	// whole log once, in order, as one page does.
+	// Paging forward gives the same records as one page.
 	var paged []apron.LogID
 	p := apron.HistoryParams{After: apron.At(newLower), Limit: 3}
 	for {
@@ -664,8 +645,8 @@ func TestHistoryFollowsTheBuffer(t *testing.T) {
 	}
 }
 
-// The history buffer drops joins as it fills; before the log loses them,
-// it gets a membership record of everyone in the room (§4.3.3).
+// When the history buffer drops joins, the log gets a membership record of
+// everyone in the room.
 func TestHistoryKeepsMembersAsTheBufferDrops(t *testing.T) {
 	c := newChat(t)
 	c.ssh("bob")
@@ -692,9 +673,8 @@ func TestHistoryKeepsMembersAsTheBufferDrops(t *testing.T) {
 		t.Fatalf("membership record %+v, history_log_id %s", record, lower)
 	}
 
-	// The record stays in the log as long as it is newer than the
-	// buffer's oldest, and the bound never moves back; once the buffer
-	// passes it, another takes its place.
+	// Once the buffer passes the record, another takes its place, and the
+	// log's lower bound never moves back.
 	for i := range 25 {
 		post(t, ada, fmt.Sprintf("more %d", i))
 		page := call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{})
@@ -731,14 +711,12 @@ func TestRenameKeepsMessageIDs(t *testing.T) {
 	}
 }
 
-// Taking op away is a change too: clients merge user objects (§3.3.1), so
-// it reaches them as roles: [].
+// Taking op away reaches clients as roles: [].
 func TestOpRemovalReachesClients(t *testing.T) {
 	c := newChat(t)
 	op := c.sshOp("op")
 	ada, adaUser := c.signIn("ada")
 	bea, _ := c.signIn("bea")
-	// The sign-in tells bea of ada complete, with roles: [] (§3.3.1).
 	if others := roles(t, bea, "new", adaUser.UserID); len(others) != 0 {
 		t.Fatalf("ada at bea's sign-in: roles %s, not []", others)
 	}
@@ -757,9 +735,7 @@ func TestOpRemovalReachesClients(t *testing.T) {
 	}
 }
 
-// Every client gets a user's changes in the order they were made, however
-// many goroutines see them: the gateway sends them as it sees them, under
-// its lock.
+// Clients get a user's changes in order, however many goroutines sync.
 func TestUserUpdatesInOrder(t *testing.T) {
 	c := newChat(t)
 	c.ssh("bob")
@@ -767,8 +743,6 @@ func TestUserUpdatesInOrder(t *testing.T) {
 	bobID := expect(t, ada, func(u apron.UserUpdate) bool { return u.New.Name == "bob" }).New.UserID
 	bob, _ := c.host.MemberByID("bob")
 
-	// bob goes away and comes back, over and over, while connections'
-	// deliveries and the watch sync at once.
 	stop := make(chan struct{})
 	var syncing sync.WaitGroup
 	for range 4 {
@@ -800,7 +774,6 @@ func TestUserUpdatesInOrder(t *testing.T) {
 	c.gateway.syncLocked()
 	c.gateway.mu.Unlock()
 
-	// Every frame sent before the reply has arrived with it.
 	_, before, err := ada.CallFrames(within(t), "history", apron.HistoryParams{Limit: 1})
 	if err != nil {
 		t.Fatalf("history: %v", err)
@@ -812,8 +785,7 @@ func TestUserUpdatesInOrder(t *testing.T) {
 			statuses = append(statuses, u.New.Status)
 		}
 	}
-	// Each change is sent once, so the statuses alternate, and the last is
-	// bob's.
+	// Each change is sent once, so the statuses alternate.
 	for i, status := range statuses {
 		if i > 0 && status == statuses[i-1] {
 			t.Fatalf("bob's statuses out of order: %v", statuses)
@@ -824,8 +796,7 @@ func TestUserUpdatesInOrder(t *testing.T) {
 	}
 }
 
-// A connection is signed in as its auth result is queued, so a change made
-// while the sign-in finishes reaches it, after the result (§3.2.2).
+// A change made while a sign-in finishes reaches the connection.
 func TestSignInSeesChangesMadeDuringAuth(t *testing.T) {
 	c := newChat(t)
 	c.sshOp("op")
@@ -846,15 +817,10 @@ func TestSignInSeesChangesMadeDuringAuth(t *testing.T) {
 	}
 }
 
-// A message reaches every Apron member's connection before its poster has
-// the result, though the room hands it to the members' queues, which
-// goroutines deliver later: what a member asks once the poster has told it
-// of the message, such as for the history, comes after the message (§1,
-// §3.5.3).
+// A message reaches every Apron member before its poster gets the result.
 func TestMessageReachesOthersBeforeItsResult(t *testing.T) {
 	c := newChat(t)
-	// Bob's copy is held up, as on a busy machine, until a moment after the
-	// message is posted.
+	// Hold up bob's copy.
 	var bobID atomic.Value
 	release := make(chan struct{})
 	c.gateway.beforeDeliver = func(conn *server.Conn, m message.Message) {
@@ -881,10 +847,31 @@ func TestMessageReachesOthersBeforeItsResult(t *testing.T) {
 	}
 }
 
-// The room's goroutines may hand two messages to a member in another order
-// than they entered the history buffer, as when two are posted at once:
-// each adds its message to the buffer and then hands it to the members.
-// They still arrive in log order, once each (§3.5.3).
+// The room never waits for the gateway, which may be waiting for the room.
+func TestRoomDoesNotWaitForTheGateway(t *testing.T) {
+	c := newChat(t)
+	c.ssh("alice")
+	ada, _ := c.signIn("ada")
+	alice, _ := c.host.MemberByID("alice")
+	c.gateway.mu.Lock()
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		for i := range 20 {
+			c.host.HandleMsg(message.NewPublicMsg(fmt.Sprintf("line %d", i), alice.User))
+		}
+	}()
+	select {
+	case <-sent:
+	case <-time.After(2 * time.Second):
+		t.Error("the room waited for the gateway")
+	}
+	c.gateway.mu.Unlock()
+	expect(t, ada, said("line 19"))
+}
+
+// Messages arrive in history order, once each, though the room may hand
+// them to a member in another order.
 func TestMessagesArriveInLogOrder(t *testing.T) {
 	c := newChat(t)
 	c.signIn("ada")
@@ -892,8 +879,7 @@ func TestMessagesArriveInLogOrder(t *testing.T) {
 	sender, _ := c.host.MemberByID("ada")
 	member, _ := c.host.MemberByID("bob")
 	first, second := message.NewPublicMsg("first", sender.User), message.NewPublicMsg("second", sender.User)
-	// What two posts' goroutines do, interleaved: both add their message,
-	// and the second's hands it out first.
+	// As two posts at once may do.
 	c.host.HistoryBuffer().Add(first)
 	c.host.HistoryBuffer().Add(second)
 	member.User.Send(second)
@@ -908,21 +894,18 @@ func TestMessagesArriveInLogOrder(t *testing.T) {
 	}
 }
 
-// A guest who cannot join, as when the name and the guest name are both
-// taken, gets the error as the auth reply, and nothing of the sign-in: the
-// connection stays open for another try.
+// A guest who cannot join gets an error, and nothing else, and can try
+// again.
 func TestFailedJoinLeavesTheConnectionOpen(t *testing.T) {
 	c := newChat(t)
 	c.host.SetMotd("welcome")
 	c.ssh("ada")
 	c.ssh("Guest1")
 
-	ada := aprontest.Connect(t, c.gateway.Server())
+	ada := aprontest.Connect(t, c.gateway.server)
 	if _, err := ada.Auth(within(t), guest("ada")); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("auth with both names taken: %v", err)
 	}
-	// Nothing the failed sign-in sent goes out: not the welcome, not the
-	// history; a request before sign-in is refused.
 	if _, err := ada.Call(within(t), "history", apron.HistoryParams{}); !errors.As(err, new(*apron.Error)) {
 		t.Fatalf("history before sign-in: %v", err)
 	}
@@ -940,7 +923,16 @@ func TestFailedJoinLeavesTheConnectionOpen(t *testing.T) {
 	expect(t, ada, said("made it"))
 }
 
-// Any web app may connect, as one without an origin does.
+// A guest whose guest name is taken gets another.
+func TestGuestNameTaken(t *testing.T) {
+	c := newChat(t)
+	c.ssh("Guest1")
+	if _, you := c.signIn(""); you.Name != "Guest2" {
+		t.Fatalf("signed in as %q", you.Name)
+	}
+}
+
+// Any web page may connect.
 func TestAnyOrigin(t *testing.T) {
 	c := newChat(t)
 	for _, origin := range []string{"", "https://web.apron.chat", "https://other.example"} {
@@ -957,7 +949,7 @@ func TestAnyOrigin(t *testing.T) {
 	}
 }
 
-// commandList returns the commands ext:command_list lists, and their names.
+// commandList returns the listed commands, and their names.
 func commandList(t *testing.T, c *aprontest.Client) ([]commands.Entry, []string) {
 	t.Helper()
 	list := call[commands.ListResult](t, c, "ext:command_list", nil).Commands
@@ -973,8 +965,7 @@ func TestCommandList(t *testing.T) {
 	op := c.sshOp("op")
 	ada, _ := c.signIn("ada")
 
-	// The commands of ssh-chat's /help, with its usage and help, op
-	// commands only for ops.
+	// The commands of /help, op commands only for ops.
 	list, names := commandList(t, ada)
 	if names[0] != "help" || !slices.Contains(names, "msg") || !slices.Contains(names, "nick") ||
 		slices.Contains(names, "kick") || slices.Contains(names, "quit") || slices.Contains(names, "me") {
@@ -991,18 +982,16 @@ func TestCommandList(t *testing.T) {
 		t.Fatalf("an op's command list: %v", names)
 	}
 
-	// /help is ssh-chat's, and commands it does not list still run.
+	// Commands that /help leaves out still run.
 	run(t, ada, "/help")
 	expect(t, ada, said("Operator commands"))
 	run(t, ada, "/me waves")
 	op.expect("ada waves")
 
-	// An op command is ssh-chat's to refuse, as over SSH.
 	bea, _ := c.signIn("bea")
 	run(t, bea, "/kick ada")
 	expect(t, bea, said("must be op"))
 
-	// Every command line is checked as a line of input.
 	if _, err := ada.Command(within(t), "", "/msg op "+strings.Repeat("x", maxInputLength)); !errors.Is(err, apron.ErrTooLarge) {
 		t.Fatalf("long command: %v", err)
 	}
@@ -1011,95 +1000,28 @@ func TestCommandList(t *testing.T) {
 	}
 }
 
-// A bot of apron/bot runs on the gateway as a member of the room, on a
-// Local connection: it sees what SSH users say, and they see its replies.
-func TestBot(t *testing.T) {
+// Control characters are refused in messages and commands.
+func TestControlCharactersRefused(t *testing.T) {
 	c := newChat(t)
 	alice := c.ssh("alice")
 	ada, _ := c.signIn("ada")
-
-	heard := make(chan apron.Message, 10)
-	echo, err := bot.Start(c.gateway.Server().Dialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}}), bot.Options{
-		OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) {
-			said, ok := strings.CutPrefix(m.Body.Text, "echo: ")
-			if !b.Addressed(m) || !ok {
-				return
-			}
-			heard <- m
-			if _, err := b.Reply(ctx, m, "you said "+said); err != nil {
-				t.Errorf("reply: %v", err)
-			}
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { echo.Close() })
-	alice.expect("echo joined")
-	u := echo.Identity()
-	if bot := member(t, ada, "echo", true); bot.UserID != echo.UserID() || u.Name != "echo" {
-		t.Fatalf("the bot's user: %+v, %+v", bot, u)
-	}
-
-	alice.say("echo: hello")
-	var m apron.Message
-	select {
-	case m = <-heard:
-	case <-within(t).Done():
-		t.Fatal("the bot heard nothing")
-	}
-	if m.From.Name != "alice" || m.RoomID != DefaultRoom {
-		t.Fatalf("the bot heard %+v", m)
-	}
-	alice.expect("echo: you said hello")
-	if reply := expect(t, ada, said("you said hello")); reply.From.UserID != echo.UserID() || reply.ReplyTo.MessageID != m.MessageID {
-		t.Fatalf("the bot's reply: %+v", reply)
-	}
-
-	// A Local connection's commands are ssh-chat's, with their replies
-	// before the result; ssh-chat knows it as a local Apron client. A bot
-	// is handed them on a goroutine of its own, maybe after the result.
-	notices := make(chan string, 10)
-	probe, err := bot.Start(c.gateway.Server().Dialer(server.LocalOptions{User: apron.User{UserID: "probe", Name: "probe"}}), bot.Options{
-		OnMessage: func(_ context.Context, _ *bot.Bot, m apron.Message) {
-			if m.From.UserID == apron.PrivateIdentity.UserID {
-				notices <- m.Body.Text
-			}
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := probe.Command(within(t), apron.CommandParams{Body: apron.Body{Text: "/whois echo"}}); err != nil {
-		t.Fatal(err)
-	}
-	for whois := ""; !strings.Contains(whois, "apron local"); {
-		select {
-		case whois = <-notices:
-		case <-within(t).Done():
-			t.Fatal("/whois echo: no notice of a local Apron client")
+	alice.expect("ada joined")
+	for _, text := range []string{"\x1b[2Jcleared", "fake\ralice: hi", "bell\a", "two\nlines\x1b]0;title\a"} {
+		if _, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: text}}); !errors.Is(err, apron.ErrInvalidParams) {
+			t.Errorf("message %q: %v", text, err)
 		}
 	}
-	probe.Close()
-
-	// A Local connection gets a user_id of the gateway's, and a guest's
-	// name when its name is taken.
-	twin, err := c.gateway.Server().Local(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}})
-	if err != nil {
-		t.Fatal(err)
+	for _, line := range []string{"/me \x1b[31mred", "/away \a", "/topic \x1b]0;title\a", "/msg alice \x1b[2J"} {
+		if _, err := ada.Command(within(t), "", line); !errors.Is(err, apron.ErrInvalidParams) {
+			t.Errorf("command %q: %v", line, err)
+		}
 	}
-	if u := twin.Identity(); u.UserID == "echo" || u.UserID == echo.UserID() || !strings.HasPrefix(u.Name, "Guest") {
-		t.Fatalf("the second echo is %+v", u)
+	post(t, ada, "plain")
+	if line := alice.expect("ada"); !strings.Contains(line, "ada: plain") {
+		t.Fatalf("alice saw %q", line)
 	}
-	twin.Close()
-
-	// Closing the bot leaves the room.
-	echo.Close()
-	alice.expect("echo left")
 }
 
-// TestRateLimited checks that a member over ssh-chat's input limit is
-// told to retry after the limiter's window, in seconds.
 func TestRateLimited(t *testing.T) {
 	c := newChat(t)
 	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(1, time.Minute) }
@@ -1114,9 +1036,27 @@ func TestRateLimited(t *testing.T) {
 	}
 }
 
-// A message of several lines is posted whole or refused: a line too long
-// refuses it before any is posted, and it counts once against the rate,
-// so one of more lines than the rate allows at once is posted.
+// A change of name or status counts against the rate limit.
+func TestMeRateLimited(t *testing.T) {
+	c := newChat(t)
+	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(2, time.Minute) }
+	ada, _ := c.signIn("ada")
+	if _, err := ada.Me(within(t), apron.MeParams{Name: apron.To("ada2")}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if _, err := ada.Me(within(t), apron.MeParams{Status: apron.To(statusAway)}); err != nil {
+		t.Fatalf("away: %v", err)
+	}
+	if _, err := ada.Me(within(t), apron.MeParams{Name: apron.To("ada2"), Status: apron.To(statusAway)}); err != nil {
+		t.Fatalf("no change: %v", err)
+	}
+	if _, err := ada.Me(within(t), apron.MeParams{Name: apron.To("ada3")}); !errors.Is(err, apron.ErrRetryAfter) {
+		t.Fatalf("a third change at a rate of two: %v", err)
+	}
+}
+
+// A message of several lines is posted whole or refused, and each line
+// counts against the rate limit.
 func TestMessagePostedWholeOrRefused(t *testing.T) {
 	c := newChat(t)
 	c.gateway.limiter = func() rateio.Limiter { return rateio.NewSimpleLimiter(3, time.Minute) }
@@ -1126,24 +1066,24 @@ func TestMessagePostedWholeOrRefused(t *testing.T) {
 	if _, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: "first\n" + long}}); !errors.Is(err, apron.ErrTooLarge) {
 		t.Fatalf("a message with a line too long: %v", err)
 	}
-	post(t, ada, "one\ntwo\nthree\nfour\nfive") // Five lines at a rate of three.
-	for _, line := range []string{"one", "two", "three", "four", "five"} {
+	post(t, ada, "one\ntwo\nthree")
+	for _, line := range []string{"one", "two", "three"} {
 		bob.expect(line)
 	}
-	// "first" was never posted: the room's history has the five lines only.
+	if _, err := ada.Post(within(t), apron.MessageParams{Body: apron.Body{Text: "four\nfive"}}); !errors.Is(err, apron.ErrRetryAfter) {
+		t.Fatalf("five lines at a rate of three: %v", err)
+	}
 	var texts []string
 	for _, m := range call[apron.HistoryResult](t, ada, "history", apron.HistoryParams{RoomID: DefaultRoom}).Messages {
 		if m.From.UserID == you.UserID {
 			texts = append(texts, m.Body.Text)
 		}
 	}
-	if strings.Join(texts, ",") != "one,two,three,four,five" {
+	if strings.Join(texts, ",") != "one,two,three" {
 		t.Fatalf("ada's messages in history: %q", texts)
 	}
 }
 
-// A mention is rewritten as the member's name only where it is the whole
-// user_id: @u1 is not the start of @u10 (Appendix A.3).
 func TestWriteMentions(t *testing.T) {
 	for _, c := range []struct{ text, want string }{
 		{"@u10 hi", "@u10 hi"},
@@ -1159,8 +1099,7 @@ func TestWriteMentions(t *testing.T) {
 	}
 }
 
-// A browser that opens the chat's address, the root, goes to Apron's link
-// page with it, where it chooses an app; other paths are not found.
+// A browser at the root goes to the link page.
 func TestBrowserGoesToLinkPage(t *testing.T) {
 	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	c := newChat(t)

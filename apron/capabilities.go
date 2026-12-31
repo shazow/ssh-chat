@@ -11,10 +11,7 @@ import (
 	"github.com/shazow/ssh-chat/chat/message"
 )
 
-// Users.
-
-// userIDLocked returns a member's user_id, giving one to a user the gateway
-// has not seen before: the next of the gateway's own, never given before.
+// userIDLocked returns a user's user_id, giving a new one to a new user.
 func (g *Gateway) userIDLocked(user *message.User) string {
 	if id, ok := g.userIDs[user]; ok {
 		return id
@@ -25,16 +22,11 @@ func (g *Gateway) userIDLocked(user *message.User) string {
 	return id
 }
 
-// userByIDLocked returns the user with a user_id, or nil.
-func (g *Gateway) userByIDLocked(userID string) *message.User { return g.users[userID] }
-
-// published are the profile fields the gateway publishes of a member
-// (userLocked), which a complete user object carries, those the member has
-// empty too, such as roles: [] for a member who is no op (§3.3.1).
+// published are the fields of a user object, which a complete one carries
+// even when empty, such as roles: [] for a member who is not op.
 var published = []string{"name", "roles", "status"}
 
-// userLocked returns a member's current user object (§3.3.1), with every
-// field the gateway publishes: complete once made so (User.CompleteWith).
+// userLocked returns a member's current user object.
 func (g *Gateway) userLocked(user *message.User) apron.User {
 	u := apron.User{UserID: g.userIDLocked(user), Name: user.Name(), Status: apron.StatusOnline}
 	if away, _, _ := user.GetAway(); away {
@@ -51,8 +43,7 @@ func (g *Gateway) recordedLocked(user *message.User) apron.User {
 	return apron.User{UserID: g.userIDLocked(user), Name: user.Name()}
 }
 
-// membersLocked returns the room's members as clients were last told of
-// them, as complete user objects.
+// membersLocked returns the room's members as of the last sync.
 func (g *Gateway) membersLocked() []apron.CurrentUser {
 	users := []apron.CurrentUser{}
 	for _, member := range g.roomMembers() {
@@ -63,24 +54,18 @@ func (g *Gateway) membersLocked() []apron.CurrentUser {
 	return users
 }
 
-// Rooms (§4.2): the one room, whose members are everyone connected.
-
 func (g *Gateway) roomLocked() apron.Room {
 	return apron.Room{RoomID: g.room, LogID: g.roomLogID, Description: g.topic}
 }
 
-// roomViewLocked returns the room's record with its delivery fields
-// (§4.3.3), as room_list and room_update carry it.
+// roomViewLocked returns the room as room_list and room_update carry it.
 func (g *Gateway) roomViewLocked() apron.RoomView {
 	log := g.logLocked()
 	return apron.RoomView{Room: g.roomLocked(), LatestLogID: log.Latest, HistoryLogID: apron.At(log.Lower)}
 }
 
 // syncTopicLocked gives the room a new record when its topic changed, and
-// sends it to every connection as room_update updated (§4.2.3): a record
-// is the room's state at its log_id, which a change of its description
-// moves on. The host changes the topic without telling the gateway, which
-// so sees the change at its next sync.
+// sends it to every connection.
 func (g *Gateway) syncTopicLocked() {
 	topic := g.host.Topic()
 	if topic == g.topic {
@@ -96,12 +81,8 @@ func (g *Gateway) RoomList(_ context.Context, _ *server.Conn, p apron.RoomListPa
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.syncLocked()
-	// Send makes the result what the filter asks for: the arrays it asks
-	// for, empty too, and members only with members.
 	var result apron.RoomListResult
-	// Every connection has joined the room, which has no threads: it is
-	// listed unless the request asks for rooms not joined, or for its
-	// threads alone; and users are those of the rooms listed.
+	// Everyone is in the room, which has no threads.
 	if p.Filter != apron.RoomsNotJoined && (p.RoomID != "" || p.ParentRoomID == "") {
 		room := g.roomViewLocked()
 		if p.Members {
@@ -113,8 +94,6 @@ func (g *Gateway) RoomList(_ context.Context, _ *server.Conn, p apron.RoomListPa
 		}
 		result.Joined = []apron.RoomView{room}
 	}
-	// Under g.mu, so that the room is as the notifications before the
-	// result left it, and those after it change it (§1).
 	return reply.Send(result)
 }
 
@@ -122,18 +101,17 @@ func (g *Gateway) RoomJoin(_ context.Context, _ *server.Conn, p apron.RoomJoinPa
 	if p.UserID != "" {
 		return apron.Unsupported("Everyone connected is in the room")
 	}
-	return nil // Every connection is in the room.
+	return nil
 }
 
-// RoomLeave of another user is an op's /kick; a connection leaves the room
-// by closing.
+// RoomLeave of another user is /kick.
 func (g *Gateway) RoomLeave(ctx context.Context, c *server.Conn, p apron.RoomLeaveParams, _ server.Reply[apron.OK]) error {
 	s, _ := c.Data().(*session)
 	if p.UserID == "" || p.UserID == c.UserID() {
 		return apron.Denied("Everyone connected is in the room; disconnect to leave")
 	}
 	g.mu.Lock()
-	target := g.userByIDLocked(p.UserID)
+	target := g.users[p.UserID]
 	g.mu.Unlock()
 	if target == nil {
 		return apron.InvalidParams("No such user in the room")
@@ -151,9 +129,7 @@ func (g *Gateway) RoomSet(_ context.Context, _ *server.Conn, p apron.RoomSetPara
 	return apron.Denied("This server has one room, which can't be changed")
 }
 
-// History (§4.3): the history buffer.
-
-// historyLimit bounds a history page.
+// historyLimit is the most records in a history page.
 const historyLimit = 200
 
 func (g *Gateway) History(_ context.Context, _ *server.Conn, p apron.HistoryParams, reply server.Reply[apron.HistoryResult]) error {
@@ -163,9 +139,7 @@ func (g *Gateway) History(_ context.Context, _ *server.Conn, p apron.HistoryPara
 	return reply.Send(server.Page(g.logLocked(), p, historyLimit))
 }
 
-// Status (§4.5): members are online, or away. ssh-chat has no
-// notifications to hold back, so mutes and idle reports change nothing.
-
+// Status changes nothing: ssh-chat has no notifications to mute.
 func (g *Gateway) Status(_ context.Context, c *server.Conn, p apron.StatusParams, _ server.Reply[apron.OK]) error {
 	if !p.Mute.IsZero() {
 		c.Notify(apron.StatusUpdate{RoomID: p.RoomID, Mute: p.Mute})
