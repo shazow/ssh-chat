@@ -542,6 +542,9 @@ func (g *Gateway) flushOthers(ctx context.Context, except *message.User) {
 	}
 }
 
+// maxQueued is how many messages a member may fall behind before it is closed.
+const maxQueued = 1000
+
 // consume delivers what the room sends a member until it is closed. It
 // queues each message at once, so the room never waits for deliver, which
 // takes g.mu, whose holder may be waiting for the room's lock.
@@ -553,6 +556,11 @@ func (g *Gateway) consume(c *server.Conn, user *message.User) {
 	go func() {
 		user.ConsumeFunc(func(m message.Message) {
 			mu.Lock()
+			if len(queue) >= maxQueued {
+				mu.Unlock()
+				user.Close()
+				return
+			}
 			queue = append(queue, m)
 			mu.Unlock()
 			select {
@@ -563,17 +571,22 @@ func (g *Gateway) consume(c *server.Conn, user *message.User) {
 		close(closed)
 	}()
 	var last apron.LogID
-	for done := false; !done; {
+	for {
 		select {
 		case <-ready:
 		case <-closed:
-			done = true
+			return
 		}
 		mu.Lock()
 		next := queue
 		queue = nil
 		mu.Unlock()
 		for _, m := range next {
+			select {
+			case <-closed:
+				return
+			default:
+			}
 			g.deliver(c, user, &last, m)
 		}
 	}
