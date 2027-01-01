@@ -84,7 +84,7 @@ type sshUser struct {
 // ssh connects an SSH user, and waits for its join.
 func (c *testChat) ssh(name string) *sshUser {
 	c.t.Helper()
-	return c.sshWith(name, sshd.NewClientConfig(name))
+	return c.sshWithConfig(name, sshd.NewClientConfig(name))
 }
 
 // sshOp connects an SSH user who is op, and waits for its join.
@@ -95,10 +95,10 @@ func (c *testChat) sshOp(name string) *sshUser {
 		c.t.Fatal(err)
 	}
 	c.auth.Op(key.PublicKey(), 0)
-	return c.sshWith(name, sshd.NewClientConfigWithKey(name, key))
+	return c.sshWithConfig(name, sshd.NewClientConfigWithKey(name, key))
 }
 
-func (c *testChat) sshWith(name string, config *ssh.ClientConfig) *sshUser {
+func (c *testChat) sshWithConfig(name string, config *ssh.ClientConfig) *sshUser {
 	c.t.Helper()
 	conn, err := ssh.Dial("tcp", c.sshAddr, config)
 	if err != nil {
@@ -195,8 +195,9 @@ func post(t *testing.T, c *aprontest.Client, text string) protocol.MessageResult
 	return result
 }
 
-// say posts a line, or runs a command, as a member, past the rate limit.
-func (c *testChat) say(name, line string) {
+// handleAs posts a line, or runs a command, as a member, past the rate
+// limit: the room handles it as if typed.
+func (c *testChat) handleAs(name, line string) {
 	c.t.Helper()
 	member, ok := c.host.MemberByID(name)
 	if !ok {
@@ -211,9 +212,9 @@ func run(t *testing.T, c *aprontest.Client, line string) {
 	call[protocol.CommandResult](t, c, "command", protocol.CommandParams{Body: protocol.Body{Text: line}})
 }
 
-// member waits for a membership of the user named name, and returns the
-// user.
-func member(t *testing.T, c *aprontest.Client, name string, joined bool) protocol.User {
+// expectMembership waits for a membership of the user named name, and
+// returns the user.
+func expectMembership(t *testing.T, c *aprontest.Client, name string, joined bool) protocol.User {
 	t.Helper()
 	var user protocol.User
 	expect(t, c, func(u protocol.RoomUpdate) bool {
@@ -230,14 +231,14 @@ func member(t *testing.T, c *aprontest.Client, name string, joined bool) protoco
 	return user
 }
 
-// roles waits for a user notification with userID's roles, in its "you" or
-// "new" field, and returns them, empty if cleared.
-func roles(t *testing.T, c *aprontest.Client, role, userID string) []string {
+// expectRoles waits for a user notification with userID's roles, in its
+// "you" or "new" field, and returns them, empty if cleared.
+func expectRoles(t *testing.T, c *aprontest.Client, field, userID string) []string {
 	t.Helper()
 	var got []string
 	expect(t, c, func(u protocol.UserUpdate) bool {
 		user := u.New
-		if role == "you" {
+		if field == "you" {
 			user = u.You
 		}
 		got = user.Roles
@@ -260,7 +261,7 @@ func TestChatBothWays(t *testing.T) {
 	})
 	alice.expect("ada joined")
 	// A join is a membership, not a message.
-	member(t, ada, "ada", true)
+	expectMembership(t, ada, "ada", true)
 
 	// Apron to SSH.
 	if result := post(t, ada, "hello from apron"); result.MessageID == 0 {
@@ -502,15 +503,15 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 
 	// room_leave of another user is /kick, for ops only.
 	c.ssh("bob")
-	kick := protocol.RoomLeaveParams{RoomID: DefaultRoomID, UserID: member(t, ada, "bob", true).UserID}
+	kick := protocol.RoomLeaveParams{RoomID: DefaultRoomID, UserID: expectMembership(t, ada, "bob", true).UserID}
 	if _, err := ada.Call(within(t), "room_leave", kick); !errors.Is(err, protocol.ErrDenied) {
 		t.Fatalf("a non-op removed someone: %v", err)
 	}
-	c.say("op", "/op ada")
+	c.handleAs("op", "/op ada")
 	expect(t, ada, said("Made op"))
 	call[protocol.OK](t, ada, "room_leave", kick)
 	op.expect("bob was kicked by ada")
-	member(t, ada, "bob", false)
+	expectMembership(t, ada, "bob", false)
 
 	// There is one room, which can't be changed or left.
 	for method, p := range map[string]any{
@@ -573,10 +574,10 @@ func TestHistoryFollowsTheBuffer(t *testing.T) {
 	c := newChat(t)
 	c.ssh("bob")
 	ada, _ := c.signIn("ada")
-	member(t, ada, "ada", true)
+	expectMembership(t, ada, "ada", true)
 	lower := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{}).HistoryLogID
 	for i := range 25 {
-		c.say("ada", fmt.Sprintf("line %d", i))
+		c.handleAs("ada", fmt.Sprintf("line %d", i))
 	}
 	full := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
 	if full.HistoryLogID <= lower || full.FirstLogID != full.HistoryLogID || len(full.Messages) != 20 {
@@ -612,7 +613,7 @@ func TestHistoryFollowsTheBuffer(t *testing.T) {
 	// Once the buffer passes the record, another takes its place, and the
 	// log's lower bound never moves back.
 	for i := range 25 {
-		c.say("ada", fmt.Sprintf("more %d", i))
+		c.handleAs("ada", fmt.Sprintf("more %d", i))
 		page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
 		if page.HistoryLogID < lower {
 			t.Fatalf("history_log_id moved back: %s -> %s", lower, page.HistoryLogID)
@@ -630,18 +631,18 @@ func TestOpRemovalReachesClients(t *testing.T) {
 	op := c.sshOp("op")
 	ada, adaUser := c.signIn("ada")
 	bea, _ := c.signIn("bea")
-	if others := roles(t, bea, "new", adaUser.UserID); len(others) != 0 {
+	if others := expectRoles(t, bea, "new", adaUser.UserID); len(others) != 0 {
 		t.Fatalf("ada at bea's sign-in: roles %s, not []", others)
 	}
 
 	op.say("/op ada")
 	expect(t, ada, said("Made op"))
-	if you, others := roles(t, ada, "you", adaUser.UserID), roles(t, bea, "new", adaUser.UserID); !slices.Equal(you, []string{"op"}) || !slices.Equal(others, []string{"op"}) {
+	if you, others := expectRoles(t, ada, "you", adaUser.UserID), expectRoles(t, bea, "new", adaUser.UserID); !slices.Equal(you, []string{"op"}) || !slices.Equal(others, []string{"op"}) {
 		t.Fatalf("op: you %s, others %s", you, others)
 	}
 	op.say("/op ada remove")
 	expect(t, ada, said("Removed op"))
-	for _, got := range [][]string{roles(t, ada, "you", adaUser.UserID), roles(t, bea, "new", adaUser.UserID)} {
+	for _, got := range [][]string{expectRoles(t, ada, "you", adaUser.UserID), expectRoles(t, bea, "new", adaUser.UserID)} {
 		if len(got) != 0 {
 			t.Fatalf("op taken away: roles %s, not []", got)
 		}
