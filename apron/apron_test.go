@@ -29,6 +29,10 @@ import (
 	"github.com/shazow/ssh-chat/sshd"
 )
 
+// testMirror is the linked server of newChat's gateway, whose token is
+// "secret".
+const testMirror = "wss://mirror.example"
+
 // testChat is an ssh-chat Host with the gateway in front of it.
 type testChat struct {
 	t       *testing.T
@@ -41,15 +45,11 @@ type testChat struct {
 
 func newChat(t *testing.T) *testChat {
 	t.Helper()
-	key, err := sshd.NewRandomSigner(1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return newChatWith(t, key)
+	return newChatWithKey(t, newKey(t))
 }
 
-// newChatWith is newChat with the host key key.
-func newChatWith(t *testing.T, key ssh.Signer) *testChat {
+// newChatWithKey is newChat with the host key key.
+func newChatWithKey(t *testing.T, key ssh.Signer) *testChat {
 	t.Helper()
 	auth := sshchat.NewAuth()
 	config := sshd.MakeAuth(auth)
@@ -78,6 +78,20 @@ func newChatWith(t *testing.T, key ssh.Signer) *testChat {
 	}
 }
 
+// newKey returns a new SSH key.
+func newKey(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
 // within returns a context for a wait.
 func within(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -101,10 +115,7 @@ func (c *testChat) ssh(name string) *sshUser {
 // sshOp connects an SSH user who is op, and waits for its join.
 func (c *testChat) sshOp(name string) *sshUser {
 	c.t.Helper()
-	key, err := sshd.NewRandomSigner(1024)
-	if err != nil {
-		c.t.Fatal(err)
-	}
+	key := newKey(c.t)
 	c.auth.Op(key.PublicKey(), 0)
 	return c.sshWithConfig(name, sshd.NewClientConfigWithKey(name, key))
 }
@@ -975,10 +986,10 @@ func TestRateLimited(t *testing.T) {
 func TestLinkRateLimited(t *testing.T) {
 	c := newChat(t)
 	ada := c.ssh("ada")
-	link := c.link()
+	link := c.signInLink()
 	postAs := func(user string) error {
 		_, err := aprontest.Call[protocol.MessageResult](within(t), link, "message", map[string]any{
-			"room_id": DefaultRoomID, "body": map[string]string{"text": "one\ntwo\nthree"}, "ext": as(user),
+			"room_id": DefaultRoomID, "body": map[string]string{"text": "one\ntwo\nthree"}, "ext": actAs(user),
 		})
 		return err
 	}
@@ -1011,13 +1022,13 @@ func TestLinkRateLimited(t *testing.T) {
 // join is announced.
 func TestLinkJoinsRateLimited(t *testing.T) {
 	c := newChat(t)
-	link := c.link()
+	link := c.signInLink()
 	var err error
 	for i := 0; err == nil; i++ {
 		if i == 20 {
 			t.Fatal("twenty users joined at once")
 		}
-		_, err = aprontest.Call[protocol.CurrentUser](within(t), link, "me", map[string]any{"ext": as(fmt.Sprint("user", i))})
+		_, err = aprontest.Call[protocol.CurrentUser](within(t), link, "me", map[string]any{"ext": actAs(fmt.Sprint("user", i))})
 	}
 	if !errors.Is(err, protocol.ErrRetryAfter) {
 		t.Fatalf("over the link's limit: %v, want retry_after", err)
@@ -1034,20 +1045,6 @@ func (c *testChat) userID(name string) string {
 	c.gateway.mu.Lock()
 	defer c.gateway.mu.Unlock()
 	return c.gateway.userIDLocked(user)
-}
-
-// newKey returns a new SSH key.
-func newKey(t *testing.T) ssh.Signer {
-	t.Helper()
-	_, private, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := ssh.NewSignerFromKey(private)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return key
 }
 
 // A user_id is never given to another person, after a restart too: an SSH
@@ -1068,7 +1065,7 @@ func TestUserIDs(t *testing.T) {
 		seen[id] = who
 	}
 
-	c := newChatWith(t, hostKey)
+	c := newChatWithKey(t, hostKey)
 	alice := c.sshWithConfig("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
 	aliceID := c.userID("alice")
 	give("alice", aliceID)
@@ -1094,7 +1091,7 @@ func TestUserIDs(t *testing.T) {
 	}
 
 	// After a restart, the same keys give the same user_ids.
-	c = newChatWith(t, hostKey)
+	c = newChatWithKey(t, hostKey)
 	c.ssh("gina")
 	give("gina again", c.userID("gina"))
 	_, ada = c.signIn("ada")
@@ -1189,7 +1186,7 @@ func TestMentions(t *testing.T) {
 	check(record("second"), "@"+aliceID+" second", aliceID)
 
 	// A linked author's mentions are as its server writes them.
-	link := c.link()
+	link := c.signInLink()
 	sayAs(t, link, "carol", "here")
 	alice.expect("carol@mirror.example: here")
 	text := "@" + aliceID + "@chat.example and @carol, hi"
@@ -1254,8 +1251,8 @@ func TestHandler(t *testing.T) {
 	}
 }
 
-// link signs in a link of testMirror.
-func (c *testChat) link() *aprontest.Client {
+// signInLink signs in a link of testMirror.
+func (c *testChat) signInLink() *aprontest.Client {
 	c.t.Helper()
 	link := aprontest.Connect(c.t, c.gateway.server)
 	if _, err := link.Auth(within(c.t), protocol.AuthParams{Scheme: "token", Token: "secret"}); err != nil {
@@ -1264,8 +1261,8 @@ func (c *testChat) link() *aprontest.Client {
 	return link
 }
 
-// as returns the ext of a link's request that acts as the mirror's user.
-func as(user string) map[string]any {
+// actAs returns the ext of a link's request that acts as the mirror's user.
+func actAs(user string) map[string]any {
 	return map[string]any{"remote": map[string]string{"user_id": user}}
 }
 
@@ -1273,13 +1270,9 @@ func as(user string) map[string]any {
 func sayAs(t *testing.T, link *aprontest.Client, user, text string, mentions ...string) {
 	t.Helper()
 	call[protocol.MessageResult](t, link, "message", map[string]any{
-		"room_id": DefaultRoomID, "body": protocol.Body{Text: text, Mentions: mentions}, "ext": as(user),
+		"room_id": DefaultRoomID, "body": protocol.Body{Text: text, Mentions: mentions}, "ext": actAs(user),
 	})
 }
-
-// testMirror is the linked server of newChat's gateway, whose token is
-// "secret".
-const testMirror = "wss://mirror.example"
 
 // A linked server's users chat with SSH users, as virtual users named
 // name@host.
@@ -1298,7 +1291,7 @@ func TestLink(t *testing.T) {
 		t.Fatalf("the link's room_list: %+v", listed)
 	}
 
-	call[protocol.CurrentUser](t, link, "me", map[string]any{"name": "bob", "ext": as("bob")})
+	call[protocol.CurrentUser](t, link, "me", map[string]any{"name": "bob", "ext": actAs("bob")})
 	sayAs(t, link, "bob", "hello from the mirror")
 	// SSH users see the name with "@host"; Apron clients see the name and
 	// ext.remote.
@@ -1334,9 +1327,9 @@ func TestLink(t *testing.T) {
 	}
 
 	// A rename keeps "@host".
-	call[protocol.CurrentUser](t, link, "me", map[string]any{"name": "robert", "ext": as("bob")})
+	call[protocol.CurrentUser](t, link, "me", map[string]any{"name": "robert", "ext": actAs("bob")})
 	ada.expect("bob@mirror.example is now known as robert@mirror.example")
-	call[protocol.OK](t, link, "room_leave", map[string]any{"room_id": DefaultRoomID, "ext": as("bob")})
+	call[protocol.OK](t, link, "room_leave", map[string]any{"room_id": DefaultRoomID, "ext": actAs("bob")})
 	ada.expect("robert@mirror.example left")
 
 	// A user who comes back keeps its user_id, and the server keeps its
@@ -1372,7 +1365,7 @@ func TestLink(t *testing.T) {
 func TestLinkOps(t *testing.T) {
 	c := newChat(t)
 	op := c.sshOp("op")
-	link := c.link()
+	link := c.signInLink()
 	sayAs(t, link, "bob", "hello")
 	op.expectEach("bob@mirror.example joined", "bob@mirror.example: hello")
 	for _, line := range []string{"/ban bob@mirror.example", "/rename bob@mirror.example bob", "/msg bob@mirror.example psst"} {
