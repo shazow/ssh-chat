@@ -68,40 +68,40 @@ type Gateway struct {
 	version string
 	server  *server.Server
 	clock   server.Clock
-	ids     server.MessageIDs[msgKey]
+	msgIDs  server.MessageIDs[msgKey]
 	roomID  string
 
-	// roomCreated is the log_id where the room's history starts, and
+	// firstLogID is the log_id where the room's history starts, and
 	// roomLogID that of the room's latest record, which has the topic.
-	roomCreated protocol.LogID
-	roomLogID   protocol.LogID
-	topic       string
+	firstLogID protocol.LogID
+	roomLogID  protocol.LogID
+	topic      string
 
-	mu      sync.Mutex
-	userIDs map[*message.User]string
-	users   map[string]*message.User
-	members map[*message.User]*server.Conn // Apron members.
-	nextID  int
-	guests  int
-	log     logState
+	mu         sync.Mutex
+	userIDs    map[*message.User]string
+	users      map[string]*message.User
+	apronConns map[*message.User]*server.Conn // Apron members.
+	nextID     int
+	guests     int
+	log        logState
 
-	// conns counts the connections from each address, and signIns guests'
-	// sign-ins since signInsSince, both by addrKey.
-	conns        map[string]int
-	signIns      map[string]int
-	signInsSince time.Time
+	// addrConns counts the connections from each address, and addrSignIns
+	// guests' sign-ins since addrSignInsSince, both by addrKey.
+	addrConns        map[string]int
+	addrSignIns      map[string]int
+	addrSignInsSince time.Time
 }
 
 // New returns a Gateway that joins Apron clients to the host's room.
 func New(config Config) *Gateway {
 	g := &Gateway{
-		host:    config.Host,
-		auth:    config.Auth,
-		version: config.Version,
-		userIDs: make(map[*message.User]string),
-		users:   make(map[string]*message.User),
-		members: make(map[*message.User]*server.Conn),
-		conns:   make(map[string]int),
+		host:       config.Host,
+		auth:       config.Auth,
+		version:    config.Version,
+		userIDs:    make(map[*message.User]string),
+		users:      make(map[string]*message.User),
+		apronConns: make(map[*message.User]*server.Conn),
+		addrConns:  make(map[string]int),
 	}
 	g.roomID = config.RoomID
 	if g.roomID == "" {
@@ -110,9 +110,9 @@ func New(config Config) *Gateway {
 	if !protocol.ValidID(g.roomID) {
 		panic("apron: Config.RoomID is not a valid room_id: " + g.roomID)
 	}
-	g.ids.Clock = &g.clock
+	g.msgIDs.Clock = &g.clock
 	g.roomLogID = g.clock.Next()
-	g.roomCreated, g.topic = g.roomLogID, g.host.Topic()
+	g.firstLogID, g.topic = g.roomLogID, g.host.Topic()
 	g.log.init()
 	router := g.newRouter(g.host.Commands())
 	g.server = server.New(g, server.Config{
@@ -221,8 +221,8 @@ func (g *Gateway) connected(_ context.Context, c *server.Conn) error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.conns[key]++
-	if g.conns[key] > maxAddrConnections {
+	g.addrConns[key]++
+	if g.addrConns[key] > maxAddrConnections {
 		return protocol.RetryAfter("Too many connections from your address", 30*time.Second)
 	}
 	return nil
@@ -236,12 +236,12 @@ func (g *Gateway) checkSignIn(addr net.Addr) error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if time.Since(g.signInsSince) > signInWindow {
-		g.signIns, g.signInsSince = make(map[string]int), time.Now()
+	if time.Since(g.addrSignInsSince) > signInWindow {
+		g.addrSignIns, g.addrSignInsSince = make(map[string]int), time.Now()
 	}
-	g.signIns[key]++
-	if g.signIns[key] > maxSignIns {
-		return protocol.RetryAfter("Too many sign-ins from your address", time.Until(g.signInsSince.Add(signInWindow)))
+	g.addrSignIns[key]++
+	if g.addrSignIns[key] > maxSignIns {
+		return protocol.RetryAfter("Too many sign-ins from your address", time.Until(g.addrSignInsSince.Add(signInWindow)))
 	}
 	return nil
 }
@@ -287,7 +287,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	joined <- true
 	c.SetData(&session{user: user, limit: rateio.NewSimpleLimiter(3, time.Second*3)})
 	g.mu.Lock()
-	g.members[user] = c
+	g.apronConns[user] = c
 	g.mu.Unlock()
 	if err := g.settle(ctx, user); err != nil {
 		return nil, err
@@ -328,9 +328,9 @@ func (g *Gateway) signInLocked(user *message.User) (protocol.User, []protocol.Fr
 func (g *Gateway) disconnected(c *server.Conn) {
 	if key := addrKey(c.RemoteAddr()); key != "" {
 		g.mu.Lock()
-		g.conns[key]--
-		if g.conns[key] == 0 {
-			delete(g.conns, key)
+		g.addrConns[key]--
+		if g.addrConns[key] == 0 {
+			delete(g.addrConns, key)
 		}
 		g.mu.Unlock()
 	}
@@ -339,7 +339,7 @@ func (g *Gateway) disconnected(c *server.Conn) {
 		return
 	}
 	g.mu.Lock()
-	delete(g.members, s.user)
+	delete(g.apronConns, s.user)
 	g.mu.Unlock()
 	_ = g.host.Leave(s.user)
 	s.user.Close()
@@ -347,7 +347,7 @@ func (g *Gateway) disconnected(c *server.Conn) {
 
 func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.MessageParams, reply server.Reply[protocol.MessageResult]) error {
 	if !p.ReplyTo.IsZero() {
-		if _, ok := g.ids.Key(p.ReplyTo.MessageID); !ok {
+		if _, ok := g.msgIDs.Key(p.ReplyTo.MessageID); !ok {
 			return protocol.InvalidParams("reply_to names no recent message")
 		}
 	}
@@ -395,7 +395,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	}
 	var result protocol.MessageResult
 	if len(posted) > 0 {
-		result.MessageID, _ = g.ids.Lookup(keyOf(posted[0]))
+		result.MessageID, _ = g.msgIDs.Lookup(keyOf(posted[0]))
 	}
 	return reply.Send(result)
 }
@@ -561,8 +561,8 @@ func (g *Gateway) flushOthers(ctx context.Context, except *message.User) {
 		conn *server.Conn
 	}
 	g.mu.Lock()
-	others := make(map[*message.User]*server.Conn, len(g.members))
-	for user, conn := range g.members {
+	others := make(map[*message.User]*server.Conn, len(g.apronConns))
+	for user, conn := range g.apronConns {
 		if user != except {
 			others[user] = conn
 		}
@@ -654,18 +654,18 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *protocol.Log
 			Ext: protocol.Ext{}.With("ssh-chat", map[string]any{"private": true, "to": to}),
 		})
 	case message.PublicMsg, *message.EmoteMsg, *message.AnnounceMsg:
-		if id, ok := g.ids.Lookup(keyOf(m)); !ok || !g.log.present[id] {
+		if id, ok := g.msgIDs.Lookup(keyOf(m)); !ok || !g.log.present[id] {
 			g.syncLocked()
 		}
 		// A muted member's own message is not in the history.
-		id := g.ids.ID(keyOf(m), m.Timestamp())
+		id := g.msgIDs.ID(keyOf(m), m.Timestamp())
 		if id <= *last {
 			return // Delivered already.
 		}
 		// Two messages posted at once can arrive out of history order, so
 		// send any earlier ones first.
 		for _, e := range g.log.entries {
-			if eid, ok := g.ids.Lookup(keyOf(e)); ok && eid > *last && eid < id && due(user, e) {
+			if eid, ok := g.msgIDs.Lookup(keyOf(e)); ok && eid > *last && eid < id && due(user, e) {
 				g.liveLocked(c, e, eid)
 			}
 		}

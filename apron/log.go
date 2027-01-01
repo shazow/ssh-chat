@@ -86,8 +86,8 @@ func (g *Gateway) syncLocked() {
 	var oldest, newest protocol.LogID
 	for i, m := range entries {
 		key := keyOf(m)
-		_, seen := g.ids.Lookup(key)
-		id := g.ids.ID(key, m.Timestamp())
+		_, seen := g.msgIDs.Lookup(key)
+		id := g.msgIDs.ID(key, m.Timestamp())
 		present[id] = true
 		if i == 0 {
 			oldest = id
@@ -134,7 +134,7 @@ func (g *Gateway) syncLocked() {
 		g.log.snapshots = append(g.log.snapshots, snapshot)
 	}
 	for key := range g.log.replyTo {
-		if id, ok := g.ids.Lookup(key); ok && !present[id] {
+		if id, ok := g.msgIDs.Lookup(key); ok && !present[id] {
 			delete(g.log.replyTo, key)
 		}
 	}
@@ -229,7 +229,7 @@ func (g *Gateway) logLocked() server.Log {
 	room := g.roomLocked()
 	records := []protocol.Record{{LogID: g.roomLogID, Room: &room}}
 	for _, m := range g.log.entries {
-		id, ok := g.ids.Lookup(keyOf(m))
+		id, ok := g.msgIDs.Lookup(keyOf(m))
 		if !ok {
 			continue
 		}
@@ -241,7 +241,7 @@ func (g *Gateway) logLocked() server.Log {
 		records = append(records, protocol.Record{LogID: g.log.snapshots[i].LogID, Membership: &g.log.snapshots[i]})
 	}
 	slices.SortFunc(records, func(a, b protocol.Record) int { return cmp.Compare(a.LogID, b.LogID) })
-	log := server.Log{Records: records, Lower: g.roomCreated, Latest: records[len(records)-1].LogID}
+	log := server.Log{Records: records, Lower: g.firstLogID, Latest: records[len(records)-1].LogID}
 	if g.log.evicted {
 		log.Lower = g.log.oldest
 	}
