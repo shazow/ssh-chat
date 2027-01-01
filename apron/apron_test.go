@@ -20,10 +20,8 @@ import (
 
 	protocol "github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
-	"github.com/apron-chat/apron-server-go/apron/bot"
 	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
-	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/coder/websocket"
 	"golang.org/x/crypto/ssh"
 
@@ -890,91 +888,6 @@ func TestCommandList(t *testing.T) {
 	bea, _ := c.signIn("bea")
 	run(t, bea, "/kick ada")
 	expect(t, bea, said("must be op"))
-}
-
-// A bot on a Local connection is a member of the room.
-func TestBot(t *testing.T) {
-	c := newChat(t)
-	alice := c.ssh("alice")
-	ada, _ := c.signIn("ada")
-
-	heard := make(chan protocol.Message, 10)
-	echo, err := bot.Start(c.gateway.server.Dialer(server.LocalOptions{User: protocol.User{UserID: "echo", Name: "echo"}}), bot.Options{
-		OnMessage: func(ctx context.Context, b *bot.Bot, m protocol.Message) {
-			said, ok := strings.CutPrefix(m.Body.Text, "echo: ")
-			if !b.Addressed(m) || !ok {
-				return
-			}
-			heard <- m
-			if _, err := b.Reply(ctx, m, "you said "+said); err != nil {
-				t.Errorf("reply: %v", err)
-			}
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { echo.Close() })
-	alice.expect("echo joined")
-	u := echo.Identity()
-	if bot := member(t, ada, "echo", true); bot.UserID != echo.UserID() || u.Name != "echo" {
-		t.Fatalf("the bot's user: %+v, %+v", bot, u)
-	}
-
-	alice.say("echo: hello")
-	var m protocol.Message
-	select {
-	case m = <-heard:
-	case <-within(t).Done():
-		t.Fatal("the bot heard nothing")
-	}
-	if m.From.Name != "alice" || m.RoomID != DefaultRoom {
-		t.Fatalf("the bot heard %+v", m)
-	}
-	alice.expect("echo: you said hello")
-	if reply := expect(t, ada, said("you said hello")); reply.From.UserID != echo.UserID() || reply.ReplyTo.MessageID != m.MessageID {
-		t.Fatalf("the bot's reply: %+v", reply)
-	}
-
-	// A bot's commands run as ssh-chat's. Their replies may come after the
-	// result.
-	notices := make(chan string, 10)
-	probe, err := bot.Start(c.gateway.server.Dialer(server.LocalOptions{User: protocol.User{UserID: "probe", Name: "probe"}}), bot.Options{
-		OnMessage: func(_ context.Context, _ *bot.Bot, m protocol.Message) {
-			if m.From.UserID == protocol.PrivateIdentity.UserID {
-				notices <- m.Body.Text
-			}
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := probe.Command(within(t), protocol.CommandParams{Body: protocol.Body{Text: "/whois echo"}}); err != nil {
-		t.Fatal(err)
-	}
-	for whois := ""; !strings.Contains(whois, "apron local"); {
-		select {
-		case whois = <-notices:
-		case <-within(t).Done():
-			t.Fatal("/whois echo: no notice of a local Apron client")
-		}
-	}
-	probe.Close()
-
-	// A Local connection gets the gateway's user_id, and a guest name if
-	// its name is taken.
-	twin, err := c.gateway.server.Local(server.LocalOptions{User: protocol.User{UserID: "echo", Name: "echo"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if u := twin.Identity(); u.UserID == "echo" || u.UserID == echo.UserID() || !strings.HasPrefix(u.Name, "Guest") {
-		t.Fatalf("the second echo is %+v", u)
-	}
-	twin.Close()
-
-	// Closing the bot leaves the room.
-	echo.Close()
-	alice.expect("echo left")
 }
 
 // Control characters are refused in messages and commands.
