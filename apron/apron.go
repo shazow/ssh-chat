@@ -220,6 +220,12 @@ func (g *Gateway) ServerInfo(context.Context, *server.Conn) protocol.ServerInfo 
 			"connected over SSH too; `/help` lists the commands.",
 		Status: []protocol.Status{statusAway},
 	}
+	if !g.auth.AllowAnonymous() {
+		// Tell those who can't sign in nothing about the server.
+		info.Auth, info.Agent = []string{}, "ssh-chat"
+		info.Welcome = "This server lets in only SSH users with an allowed key."
+		return info
+	}
 	if motd := g.host.Motd(); motd != "" {
 		info.Description = plain(motd)
 	}

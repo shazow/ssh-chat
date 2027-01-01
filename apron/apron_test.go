@@ -417,9 +417,14 @@ func TestOpsAndPolicy(t *testing.T) {
 		t.Fatalf("banned client signed in: %v", err)
 	}
 
-	// The allowlist lets in only SSH users.
+	// The allowlist lets in only SSH users, and tells others nothing.
+	c.host.SetMotd("internal")
 	c.auth.SetAllowlistMode(true)
-	if _, err := aprontest.Connect(t, c.gateway.server).Auth(within(t), guest("ada")); !errors.Is(err, protocol.ErrDenied) {
+	closed := aprontest.Connect(t, c.gateway.server)
+	if info := closed.ServerInfo(); info.Description != "" || len(info.Auth) > 0 || info.Agent != "ssh-chat" {
+		t.Errorf("server frame of an allowlist server: %+v", info)
+	}
+	if _, err := closed.Auth(within(t), guest("ada")); !errors.Is(err, protocol.ErrUnsupported) {
 		t.Fatalf("allowlist: %v", err)
 	}
 }
