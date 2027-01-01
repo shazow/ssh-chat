@@ -14,8 +14,8 @@ const maxHistoryPage = 200
 
 func (g *Gateway) roomLocked() protocol.Room {
 	room := protocol.Room{RoomID: g.roomID, LogID: g.roomLogID, Title: g.roomID, Description: g.topic}
-	if len(g.links) > 0 {
-		room.Ext = protocol.Ext{}.With(remote.Key, remote.Ext{Links: g.links})
+	if len(g.linkServers) > 0 {
+		room.Ext = protocol.Ext{}.With(remote.Key, remote.Ext{Links: g.linkServers})
 	}
 	return room
 }
@@ -36,10 +36,10 @@ func (g *Gateway) syncRoomLocked() {
 		}
 	}
 	slices.Sort(links)
-	if topic == g.topic && slices.Equal(links, g.links) {
+	if topic == g.topic && slices.Equal(links, g.linkServers) {
 		return
 	}
-	g.topic, g.links, g.roomLogID = topic, links, g.clock.Next()
+	g.topic, g.linkServers, g.roomLogID = topic, links, g.clock.Next()
 	if frame, err := protocol.Encode(protocol.RoomUpdate{Updated: []protocol.RoomView{g.roomViewLocked()}}); err == nil {
 		g.server.Broadcast(frame, nil)
 	}
