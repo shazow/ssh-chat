@@ -279,7 +279,3 @@ func (m CommandMsg) Command() string {
 func (m CommandMsg) Args() []string {
 	return m.args
 }
-
-func (m CommandMsg) Body() string {
-	return m.body
-}
