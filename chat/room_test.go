@@ -505,8 +505,8 @@ func TestRoomNamesPrefix(t *testing.T) {
 	}
 }
 
-// Only the server gives names with '@', so commands take them as sent.
-func TestServerAssignedName(t *testing.T) {
+func TestRoomServerAssignedNames(t *testing.T) {
+	// Only the server gives names with '@', so commands take them as sent.
 	var buffer []byte
 
 	ch := NewRoom()
