@@ -77,10 +77,10 @@ func (b apronBind) open() (net.Listener, string, error) {
 	return tls.NewListener(l, m.TLSConfig()), "wss://" + b.domain + "/", nil
 }
 
-// printLinks prints the invite for each linked server.
-func printLinks(links remote.Tokens, address, room string) {
+// printApronInvites prints the invite for each linked server.
+func printApronInvites(links remote.Tokens, address, roomID string) {
 	for _, token := range slices.Sorted(maps.Keys(links)) {
-		invite := protocol.Link{Server: address, Room: room, Token: token}.URL(protocol.LinkPage)
+		invite := protocol.Link{Server: address, Room: roomID, Token: token}.URL(protocol.LinkPage)
 		fmt.Printf("Share with %s: /remote connect `%s`\n", links[token], invite)
 	}
 }
