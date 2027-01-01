@@ -33,15 +33,15 @@ func parseApronBind(bind string) (apronBind, error) {
 	return apronBind{listen: ":443", domain: bind}, nil
 }
 
-// room returns the room_id: the domain or host name, or apron.DefaultRoom.
-func (b apronBind) room() string {
+// roomID returns the room_id: the domain or host name, or apron.DefaultRoomID.
+func (b apronBind) roomID() string {
 	if b.domain != "" {
 		return b.domain
 	}
 	if host, _, _ := net.SplitHostPort(b.listen); strings.Contains(host, ".") && net.ParseIP(host) == nil {
 		return host
 	}
-	return apron.DefaultRoom
+	return apron.DefaultRoomID
 }
 
 // open listens, with TLS from Let's Encrypt for a domain, and prints where.

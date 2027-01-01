@@ -12,7 +12,7 @@ import (
 const historyLimit = 200
 
 func (g *Gateway) roomLocked() protocol.Room {
-	return protocol.Room{RoomID: g.room, LogID: g.roomLogID, Description: g.topic}
+	return protocol.Room{RoomID: g.roomID, LogID: g.roomLogID, Description: g.topic}
 }
 
 // roomViewLocked returns the room as room_list and room_update carry it.

@@ -17,8 +17,8 @@ func TestParseApronBind(t *testing.T) {
 		{"wss://ssh.chat/", apronBind{listen: ":443", domain: "ssh.chat"}, "ssh.chat"},
 	} {
 		got, err := parseApronBind(c.bind)
-		if err != nil || got != c.want || got.room() != c.room {
-			t.Errorf("parseApronBind(%q) = %+v (room %q), %v; want %+v (room %q)", c.bind, got, got.room(), err, c.want, c.room)
+		if err != nil || got != c.want || got.roomID() != c.room {
+			t.Errorf("parseApronBind(%q) = %+v (room %q), %v; want %+v (room %q)", c.bind, got, got.roomID(), err, c.want, c.room)
 		}
 	}
 	for _, bind := range []string{"8080", "localhost", "127.0.0.1", "https://ssh.chat/", "ws://ssh.chat/", "wss://ssh.chat:8443/", "wss://ssh.chat/ws", "wss://127.0.0.1/"} {

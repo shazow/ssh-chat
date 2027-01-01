@@ -200,7 +200,7 @@ func main() {
 		if err != nil {
 			fail(9, "Invalid --apron-bind %q: %v\n", options.ApronBind, err)
 		}
-		gateway := apron.New(apron.Config{Host: host, Auth: auth, Version: Version, Room: bind.room()})
+		gateway := apron.New(apron.Config{Host: host, Auth: auth, Version: Version, RoomID: bind.roomID()})
 		apronListener, err := bind.open()
 		if err != nil {
 			fail(10, "Failed to listen for apron.chat on socket: %v\n", err)
