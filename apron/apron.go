@@ -19,7 +19,6 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/shazow/rateio"
-	"golang.org/x/crypto/ssh"
 
 	sshchat "github.com/shazow/ssh-chat"
 	"github.com/shazow/ssh-chat/chat/message"
@@ -702,38 +701,4 @@ func due(user *message.User, m message.Message) bool {
 // plain turns ssh-chat's terminal line breaks into newlines.
 func plain(text string) string {
 	return strings.TrimSpace(strings.ReplaceAll(text, message.Newline, "\n"))
-}
-
-// addrKey returns what a client's address counts against limits as: its IP,
-// or for IPv6 its /64, which one client may have all of. Only a WebSocket
-// client has an address; for any other it returns "".
-func addrKey(addr net.Addr) string {
-	if addr == nil {
-		return ""
-	}
-	host, _, _ := net.SplitHostPort(addr.String())
-	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
-		return ip.Mask(net.CIDRMask(64, 128)).String()
-	}
-	return host
-}
-
-// connection is the sshd.Connection of an Apron client.
-type connection struct {
-	conn   *server.Conn
-	name   string
-	client string
-}
-
-func (c *connection) PublicKey() ssh.PublicKey { return nil }
-func (c *connection) Name() string             { return c.name }
-func (c *connection) ClientVersion() []byte    { return []byte(c.client) }
-func (c *connection) Close() error             { c.conn.Close(); return nil }
-
-// RemoteAddr returns the client's address, or 0.0.0.0 if it has none.
-func (c *connection) RemoteAddr() net.Addr {
-	if addr := c.conn.RemoteAddr(); addr != nil {
-		return addr
-	}
-	return &net.TCPAddr{IP: net.IPv4zero}
 }
