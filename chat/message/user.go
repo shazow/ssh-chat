@@ -23,6 +23,7 @@ var ErrUserClosed = errors.New("user closed")
 type User struct {
 	Identifier
 	OnChange func()
+	OnClose  func()
 	Ignored  set.Interface
 	Focused  set.Interface
 	colorIdx int
@@ -32,7 +33,6 @@ type User struct {
 
 	screen    io.WriteCloser
 	closeOnce sync.Once
-	onClose   func() // Set by NewVirtualUser.
 
 	mu         sync.Mutex
 	config     UserConfig
@@ -58,11 +58,10 @@ func NewUser(identity Identifier) *User {
 }
 
 // NewVirtualUser returns a user who is sent nothing, such as a user of a
-// linked server. onClose runs once it is closed.
-func NewVirtualUser(identity Identifier, onClose func()) *User {
+// linked server.
+func NewVirtualUser(identity Identifier) *User {
 	u := NewUser(identity)
 	u.msg = nil
-	u.onClose = onClose
 	return u
 }
 
@@ -164,8 +163,8 @@ func (u *User) Close() {
 		}
 		// close(u.msg) TODO: Close?
 		close(u.done)
-		if u.onClose != nil {
-			u.onClose()
+		if u.OnClose != nil {
+			u.OnClose()
 		}
 	})
 }
