@@ -324,6 +324,13 @@ func TestChatBothWays(t *testing.T) {
 	if got.From.UserID != live.From.UserID || got.From.Name != "alicia" {
 		t.Fatalf("after rename: %+v", got.From)
 	}
+
+	// An emote is emphasized, and only that. Another user, as alice is at
+	// the rate limit.
+	c.ssh("bob").say("/me ![x](https://tracker.example/x.png) *bold*")
+	if got := expect(t, ada, said("tracker")); got.Body.Text != `_!\[x\](https://tracker.example/x.png) \*bold\*_` {
+		t.Errorf("emote: %q", got.Body.Text)
+	}
 	var ids []protocol.LogID
 	for _, m := range call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{}).Messages {
 		if m.Body.Text == "hello from ssh" {
@@ -417,9 +424,14 @@ func TestOpsAndPolicy(t *testing.T) {
 		t.Fatalf("banned client signed in: %v", err)
 	}
 
-	// The allowlist lets in only SSH users.
+	// The allowlist lets in only SSH users, and tells others nothing.
+	c.host.SetMotd("internal")
 	c.auth.SetAllowlistMode(true)
-	if _, err := aprontest.Connect(t, c.gateway.server).Auth(within(t), guest("ada")); !errors.Is(err, protocol.ErrDenied) {
+	closed := aprontest.Connect(t, c.gateway.server)
+	if info := closed.ServerInfo(); info.Description != "" || len(info.Auth) > 0 || info.Agent != "ssh-chat" {
+		t.Errorf("server frame of an allowlist server: %+v", info)
+	}
+	if _, err := closed.Auth(within(t), guest("ada")); !errors.Is(err, protocol.ErrUnsupported) {
 		t.Fatalf("allowlist: %v", err)
 	}
 }
@@ -473,13 +485,27 @@ func TestAddressLimited(t *testing.T) {
 		}
 	}
 
-	// An IPv6 client may have a whole /64.
+	// An IPv6 client may have a whole /56.
 	for i := range maxSignIns + 1 {
-		err := c.gateway.checkSignIn(&net.TCPAddr{IP: net.ParseIP(fmt.Sprintf("2001:db8::%x", i+1))})
+		err := c.gateway.checkSignIn(&net.TCPAddr{IP: net.ParseIP(fmt.Sprintf("2001:db8:0:%x::1", i+1))})
 		if i == maxSignIns && !errors.Is(err, protocol.ErrRetryAfter) {
-			t.Fatalf("a sign-in past the limit from the same /64: %v", err)
+			t.Fatalf("a sign-in past the limit from the same /56: %v", err)
 		}
 	}
+}
+
+// A client that doesn't sign in in time is disconnected.
+func TestSignInTimeout(t *testing.T) {
+	defer func(d time.Duration) { signInTimeout = d }(signInTimeout)
+	signInTimeout = 100 * time.Millisecond
+	c := newChat(t)
+	idle := aprontest.Connect(t, c.gateway.server)
+	ada, _ := c.signIn("ada")
+	if _, err := idle.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, protocol.ErrClosed) {
+		t.Fatalf("a client that didn't sign in stayed connected: %v", err)
+	}
+	time.Sleep(2 * signInTimeout)
+	post(t, ada, "still here")
 }
 
 func TestRoomsHistoryAndStatus(t *testing.T) {
@@ -832,6 +858,31 @@ func TestMessagesArriveInLogOrder(t *testing.T) {
 	}
 }
 
+// A leave is announced after the member is gone, so it is credited to the
+// member who left, even once another has their name.
+func TestLeaveCredited(t *testing.T) {
+	c := newChat(t)
+	ada, _ := c.signIn("ada")
+	for range 3 {
+		bob, you := c.signIn("bob")
+		bob.Close()
+		if left := expectMembership(t, ada, "bob", false); left.UserID != you.UserID {
+			t.Fatalf("bob's leave credited to %s, not %s", left.UserID, you.UserID)
+		}
+	}
+
+	g := c.gateway
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.log.departed = []protocol.User{{UserID: "ugone", Name: "alice"}}
+	g.log.known = map[*message.User]protocol.User{new(message.User): {UserID: "unew", Name: "alice"}}
+	id := g.clock.Next()
+	g.noteMembershipLocked(id, "alice left. (After 1 minute)", nil)
+	if m := g.log.memberships[id]; m == nil || m.Members[0].User.UserID != "ugone" || m.Members[0].Joined {
+		t.Fatalf("leave credited as %+v", m)
+	}
+}
+
 // A guest whose name is taken gets a guest name, and another if that is
 // taken too. One who cannot join gets an error, and nothing else, and can
 // try again.
@@ -879,6 +930,29 @@ func commandList(t *testing.T, c *aprontest.Client) []string {
 		names = append(names, e.Name)
 	}
 	return names
+}
+
+// A client's input is bounded, and its name and agent are kept only as long
+// as an SSH client's.
+func TestInputBounded(t *testing.T) {
+	c := newChat(t)
+	long := strings.Repeat("a", 10<<10)
+	client := aprontest.Connect(t, c.gateway.server)
+	if _, err := client.Auth(within(t), protocol.AuthParams{Scheme: "guest", Name: long, Agent: long}); err != nil {
+		t.Fatal(err)
+	}
+	member, ok := c.host.MemberByID(long[:16])
+	if !ok {
+		t.Fatal("no member")
+	}
+	id := member.Identifier.(*sshchat.Identity)
+	if len(id.Connection.Name()) > 16 || len(id.ClientVersion()) > 64 {
+		t.Errorf("kept a name of %d bytes, and an agent of %d", len(id.Connection.Name()), len(id.ClientVersion()))
+	}
+	client.Call(within(t), "message", protocol.MessageParams{Body: protocol.Body{Text: strings.Repeat("a", maxFrame)}})
+	if _, err := client.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, protocol.ErrClosed) {
+		t.Errorf("the connection stayed open after a frame over the limit: %v", err)
+	}
 }
 
 func TestCommandList(t *testing.T) {
@@ -1214,6 +1288,21 @@ func TestMentions(t *testing.T) {
 	if found != 2 {
 		t.Errorf("history has %d of the 2 messages", found)
 	}
+}
+
+// A command's mentions are written as IDs: a name has any symbol an op gave,
+// which can be another member's name.
+func TestCommandMentions(t *testing.T) {
+	c := newChat(t)
+	op := c.sshOp("op")
+	alice := c.ssh("alice")
+	c.ssh("mod")
+	op.say("/rename alice alice mod")
+	alice.expect(`Assigned symbol "mod"`)
+	ada, _ := c.signIn("ada")
+	aliceID := c.userID("alice")
+	call[protocol.CommandResult](t, ada, "command", protocol.CommandParams{Body: protocol.Body{Text: "/msg @" + aliceID + " psst", Mentions: []string{aliceID}}})
+	alice.expect("[PM from ada] psst")
 }
 
 // Any web page may connect, and a browser at the root goes to the link page.

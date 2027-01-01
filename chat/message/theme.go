@@ -189,8 +189,7 @@ var MonoTheme *Theme
 
 func allColors256() *Palette {
 	colors := []uint8{}
-	var i uint8
-	for i = 0; i < 255; i++ {
+	for i := range uint8(255) {
 		colors = append(colors, i)
 	}
 	return Color256Palette(colors...)
@@ -198,8 +197,7 @@ func allColors256() *Palette {
 
 func readableColors256() *Palette {
 	colors := []uint8{}
-	var i uint8
-	for i = 0; i < 255; i++ {
+	for i := range uint8(255) {
 		if i == 0 || i == 7 || i == 8 || i == 15 || i == 16 || i == 17 || i > 230 {
 			// Skip 31 Shades of Grey, and one hyperintelligent shade of blue.
 			continue

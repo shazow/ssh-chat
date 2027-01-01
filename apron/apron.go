@@ -66,7 +66,14 @@ const (
 
 	// maxMentions is how many users a message may mention, as aprond allows.
 	maxMentions = 256
+
+	// maxFrame is how many bytes a frame from a client may have: a message
+	// of the few lines the rate limit allows, with its mentions, fits.
+	maxFrame = 32 << 10
 )
+
+// signInTimeout is how long a client may stay connected without signing in.
+var signInTimeout = 30 * time.Second
 
 // errDisconnected is the error of a member's connection once it is closed.
 var errDisconnected = protocol.Denied("Disconnected from the chat")
@@ -173,6 +180,7 @@ func New(config Config) *Gateway {
 		OnlyRoom:       g.roomID,
 		Browser:        server.BrowserLink(protocol.LinkPage),
 		MaxConnections: maxConnections,
+		ReadLimit:      maxFrame,
 		Links:          config.Links,
 	})
 	g.server.Handle(commandlist.Method, router.ListHandler())
@@ -217,6 +225,12 @@ func (g *Gateway) ServerInfo(context.Context, *server.Conn) protocol.ServerInfo 
 			"connected over SSH too; `/help` lists the commands.",
 		Status: []protocol.Status{statusAway},
 	}
+	if !g.auth.AllowAnonymous() {
+		// Tell those who can't sign in nothing about the server.
+		info.Auth, info.Agent = []string{}, "ssh-chat"
+		info.Welcome = "This server lets in only SSH users with an allowed key."
+		return info
+	}
 	if motd := g.host.Motd(); motd != "" {
 		info.Description = plain(motd)
 	}
@@ -234,8 +248,9 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 	if p.Agent != "" {
 		client += " " + p.Agent
 	}
-	ac := &apronConn{conn: c, name: p.Name, client: client}
-	if err := g.auth.CheckBans(ac.RemoteAddr(), nil, sanitize.Data(client, 64)); err != nil {
+	client = sanitize.Data(client, 64)
+	ac := &apronConn{conn: c, name: sanitize.Name(p.Name), client: client}
+	if err := g.auth.CheckBans(ac.RemoteAddr(), nil, client); err != nil {
 		return protocol.Denied("You are banned from this server")
 	}
 	if err := g.checkSignIn(c.RemoteAddr()); err != nil {
@@ -258,10 +273,16 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 }
 
 // onConnect counts a network connection against its address's limit, and
-// admits a Local one. The server opens one, already signed in, for each link
-// (Config.Links) and for each of its users.
+// closes it if it doesn't sign in in time. It admits a Local one: the server
+// opens one, already signed in, for each link (Config.Links) and for each of
+// its users.
 func (g *Gateway) onConnect(ctx context.Context, c *server.Conn) error {
 	if !c.Local() {
+		time.AfterFunc(signInTimeout, func() {
+			if c.Data() == nil {
+				c.CloseWithError(protocol.Denied("Took too long to sign in"))
+			}
+		})
 		return g.checkConnection(c.RemoteAddr())
 	}
 	u := c.Identity()
@@ -510,7 +531,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	g.mu.Lock()
 	from := protocol.User{Ext: g.exts[s.user]}
 	for i, text := range texts {
-		line, mentioned := g.sshTextLocked(protocol.Message{From: from, Body: protocol.Body{Text: text, Mentions: p.Body.Mentions}})
+		line, mentioned := g.sshTextLocked(protocol.Message{From: from, Body: protocol.Body{Text: text, Mentions: p.Body.Mentions}}, (*message.User).Name)
 		lines[i], bodies[i] = line, protocol.Body{Text: text, Mentions: mentioned}
 		for _, id := range mentioned {
 			shown[id] = true
@@ -700,17 +721,18 @@ func (g *Gateway) checkLinkRate(atHost string, n int) error {
 	return protocol.RetryAfter("Rate limiting is in effect for "+host, 3*time.Second)
 }
 
-// sshText returns the text of a body from a member as SSH users read it.
-func (g *Gateway) sshText(s *session, body protocol.Body) string {
+// commandText returns a command line from a member with mentions written as
+// IDs, which commands take. A name can have an op's symbol in front.
+func (g *Gateway) commandText(s *session, body protocol.Body) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	text, _ := g.sshTextLocked(protocol.Message{From: protocol.User{Ext: g.exts[s.user]}, Body: body})
+	text, _ := g.sshTextLocked(protocol.Message{From: protocol.User{Ext: g.exts[s.user]}, Body: body}, (*message.User).ID)
 	return text
 }
 
-// sshTextLocked returns a message's text with mentions written as names, as
-// SSH users write them, and the user_ids it mentions.
-func (g *Gateway) sshTextLocked(m protocol.Message) (string, []string) {
+// sshTextLocked returns a message's text with mentions written as name
+// writes each user, and the user_ids it mentions.
+func (g *Gateway) sshTextLocked(m protocol.Message, name func(*message.User) string) (string, []string) {
 	var mentioned []string
 	text := writeMentions(m.Body.Text, func(token string) (string, bool) {
 		id, ok := remote.Mentioned(m, token)
@@ -721,7 +743,7 @@ func (g *Gateway) sshTextLocked(m protocol.Message) (string, []string) {
 			mentioned = append(mentioned, id)
 		}
 		if user := g.users[id]; user != nil {
-			return user.Name(), true
+			return name(user), true
 		}
 		return "", false
 	})

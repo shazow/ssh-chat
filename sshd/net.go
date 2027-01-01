@@ -1,6 +1,7 @@
 package sshd
 
 import (
+	"errors"
 	"net"
 	"time"
 
@@ -53,13 +54,22 @@ func (l *SSHListener) handleConn(conn net.Conn) (*Terminal, error) {
 // Serve Accepts incoming connections as terminal requests and yield them
 func (l *SSHListener) Serve() {
 	defer l.Close()
+	var retryDelay time.Duration
 	for {
 		conn, err := l.Accept()
 
-		if err != nil {
-			logger.Printf("Failed to accept connection: %s", err)
+		if errors.Is(err, net.ErrClosed) {
 			break
 		}
+		if err != nil {
+			// Such as running out of file descriptors: back off and try
+			// again, as net/http does.
+			retryDelay = min(max(2*retryDelay, 5*time.Millisecond), time.Second)
+			logger.Printf("Failed to accept connection: %s; retrying in %v", err, retryDelay)
+			time.Sleep(retryDelay)
+			continue
+		}
+		retryDelay = 0
 
 		// Goroutineify to resume accepting sockets early
 		go func() {

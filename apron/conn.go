@@ -46,7 +46,7 @@ func (ac *apronConn) RemoteAddr() net.Addr {
 }
 
 // newAddrKey returns what a client's address counts against limits as: its
-// IP, or for IPv6 its /64, which one client may have all of. Only a
+// IP, or for IPv6 its /56, which one client may have all of. Only a
 // WebSocket client has an address; for any other it returns "".
 func newAddrKey(addr net.Addr) string {
 	if addr == nil {
@@ -54,7 +54,7 @@ func newAddrKey(addr net.Addr) string {
 	}
 	host, _, _ := net.SplitHostPort(addr.String())
 	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
-		return ip.Mask(net.CIDRMask(64, 128)).String()
+		return ip.Mask(net.CIDRMask(56, 128)).String()
 	}
 	return host
 }

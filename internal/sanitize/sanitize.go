@@ -13,10 +13,7 @@ const maxLength = 16
 // excluding the characters reserved for names the server assigns, such as '@'.
 func Name(s string) string {
 	s = reStripName.ReplaceAllString(s, "")
-	nameLength := maxLength
-	if len(s) <= maxLength {
-		nameLength = len(s)
-	}
+	nameLength := min(len(s), maxLength)
 	s = s[:nameLength]
 	return s
 }

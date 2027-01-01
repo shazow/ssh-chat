@@ -1,7 +1,7 @@
 package sshchat
 
 import (
-	"io/ioutil"
+	"io"
 
 	"github.com/alexcesaro/log"
 	"github.com/alexcesaro/log/golog"
@@ -16,5 +16,5 @@ func SetLogger(l *golog.Logger) {
 
 func init() {
 	// Set a default null logger
-	SetLogger(golog.New(ioutil.Discard, log.Debug))
+	SetLogger(golog.New(io.Discard, log.Debug))
 }

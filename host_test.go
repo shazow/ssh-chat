@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -250,14 +251,12 @@ func TestHostAllowlistCommand(t *testing.T) {
 				t.Error("no line available")
 			}
 			actual := stripPrompt(scanner.Text())
-			for _, exp := range expected {
-				if exp == actual {
-					return
-				}
+			if slices.Contains(expected, actual) {
+				return
 			}
 			t.Errorf("expected %#v, got %q", expected, actual)
 		}
-		sendCmd := func(cmd string, formatting ...interface{}) {
+		sendCmd := func(cmd string, formatting ...any) {
 			host.HandleMsg(message.ParseInput(fmt.Sprintf(cmd, formatting...), m.User))
 		}
 
@@ -430,11 +429,11 @@ func TestTimestampEnvConfig(t *testing.T) {
 		input      string
 		timeformat *string
 	}{
-		{"", strptr("15:04")},
-		{"1", strptr("15:04")},
+		{"", new("15:04")},
+		{"1", new("15:04")},
 		{"0", nil},
-		{"time +8h", strptr("15:04")},
-		{"datetime +8h", strptr("2006-01-02 15:04:05")},
+		{"time +8h", new("15:04")},
+		{"datetime +8h", new("2006-01-02 15:04:05")},
 	}
 	for _, tc := range cases {
 		u := connectUserWithConfig(t, "dingus", map[string]string{
@@ -447,10 +446,6 @@ func TestTimestampEnvConfig(t *testing.T) {
 			}
 		}
 	}
-}
-
-func strptr(s string) *string {
-	return &s
 }
 
 func connectUserWithConfig(t *testing.T, name string, envConfig map[string]string) *message.User {
