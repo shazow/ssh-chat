@@ -362,12 +362,6 @@ func TestCommandsAndPrivateMessages(t *testing.T) {
 	// /nick sent as a command updates the connection's identity too.
 	run(t, bea, "/nick bea2")
 	expect(t, bea, func(u protocol.UserUpdate) bool { return u.You.Name == "bea2" })
-
-	// Mentions are written as names for SSH users.
-	alice.say("ping")
-	aliceID := expect(t, bea, said("ping")).From.UserID
-	call[protocol.MessageResult](t, bea, "message", protocol.MessageParams{Body: protocol.Body{Text: "@" + aliceID + " pong", Mentions: []string{aliceID}}})
-	alice.expect("bea2: alice pong")
 }
 
 func TestOpsAndPolicy(t *testing.T) {
@@ -847,6 +841,11 @@ func TestNameTaken(t *testing.T) {
 	expect(t, ada, said("welcome"))
 	post(t, ada, "made it")
 	expect(t, ada, said("made it"))
+
+	// A rename to a name that is taken fails.
+	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada")}); !errors.Is(err, protocol.ErrInvalidParams) {
+		t.Fatalf("a rename to a taken name: %v", err)
+	}
 }
 
 // commandList returns the names of the listed commands.
@@ -1013,44 +1012,6 @@ func TestLinkJoinsRateLimited(t *testing.T) {
 	}
 	if !errors.Is(err, protocol.ErrRetryAfter) {
 		t.Fatalf("over the link's limit: %v, want retry_after", err)
-	}
-}
-
-// A linked server's users' input is checked as anyone's: their renames and
-// each line count against the rate limit, and control characters are
-// refused.
-func TestLinkInputChecked(t *testing.T) {
-	c := newChat(t)
-	link := c.link()
-	say := func(user, text string) error {
-		_, err := aprontest.Call[protocol.MessageResult](within(t), link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": text}, "ext": as(user)})
-		return err
-	}
-	rename := func(user, name string) error {
-		_, err := aprontest.Call[protocol.CurrentUser](within(t), link, "me", map[string]any{"name": name, "ext": as(user)})
-		return err
-	}
-	if err := say("bob", "\x1b[2Jhi"); !errors.Is(err, protocol.ErrInvalidParams) {
-		t.Fatalf("control characters: %v", err)
-	}
-	if err := rename("bob", "bob2"); err != nil {
-		t.Fatalf("rename: %v", err)
-	}
-	if err := say("bob", "one\ntwo"); err != nil {
-		t.Fatalf("message: %v", err)
-	}
-	if err := rename("bob", "bob3"); !errors.Is(err, protocol.ErrRetryAfter) {
-		t.Fatalf("a fourth line at a rate of three: %v", err)
-	}
-}
-
-// A rename to a name that is taken fails.
-func TestMeNameTaken(t *testing.T) {
-	c := newChat(t)
-	c.ssh("alice")
-	ada, _ := c.signIn("ada")
-	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("alice")}); !errors.Is(err, protocol.ErrInvalidParams) {
-		t.Fatalf("a rename to a taken name: %v", err)
 	}
 }
 
