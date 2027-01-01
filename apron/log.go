@@ -201,15 +201,19 @@ func (g *Gateway) noteMembershipLocked(id protocol.LogID, text string, members [
 			}
 		}
 	} else if match := reLeft.FindStringSubmatch(text); match != nil {
-		for _, u := range g.log.known {
+		// Someone who left is announced after they're gone, maybe once
+		// another member has their name.
+		for i, u := range slices.Backward(g.log.departed) {
 			if sshName(u) == match[1] {
 				user = u
+				g.log.departed = slices.Delete(g.log.departed, i, i+1)
+				break
 			}
 		}
-		for i, u := range slices.Backward(g.log.departed) {
+		for member, u := range g.log.known {
 			if user.UserID == "" && sshName(u) == match[1] {
 				user = u
-				g.log.departed = slices.Delete(g.log.departed, i, i+1)
+				delete(g.log.known, member) // Departed, with its leave noted.
 			}
 		}
 	}

@@ -851,6 +851,31 @@ func TestMessagesArriveInLogOrder(t *testing.T) {
 	}
 }
 
+// A leave is announced after the member is gone, so it is credited to the
+// member who left, even once another has their name.
+func TestLeaveCredited(t *testing.T) {
+	c := newChat(t)
+	ada, _ := c.signIn("ada")
+	for range 3 {
+		bob, you := c.signIn("bob")
+		bob.Close()
+		if left := expectMembership(t, ada, "bob", false); left.UserID != you.UserID {
+			t.Fatalf("bob's leave credited to %s, not %s", left.UserID, you.UserID)
+		}
+	}
+
+	g := c.gateway
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.log.departed = []protocol.User{{UserID: "ugone", Name: "alice"}}
+	g.log.known = map[*message.User]protocol.User{new(message.User): {UserID: "unew", Name: "alice"}}
+	id := g.clock.Next()
+	g.noteMembershipLocked(id, "alice left. (After 1 minute)", nil)
+	if m := g.log.memberships[id]; m == nil || m.Members[0].User.UserID != "ugone" || m.Members[0].Joined {
+		t.Fatalf("leave credited as %+v", m)
+	}
+}
+
 // A guest whose name is taken gets a guest name, and another if that is
 // taken too. One who cannot join gets an error, and nothing else, and can
 // try again.
