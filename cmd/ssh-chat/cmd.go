@@ -221,7 +221,7 @@ func main() {
 		if err != nil {
 			fail(10, "Invalid --apron-link: %v\n", err)
 		}
-		apronConfig := apron.Config{Host: host, Auth: auth, Version: Version, Room: bind.room(), HostKey: hostKey}
+		apronConfig := apron.Config{Host: host, Auth: auth, Version: Version, RoomID: bind.roomID(), HostKey: hostKey}
 		if len(links) > 0 {
 			apronConfig.Links = links.Mirror
 		}
@@ -230,7 +230,7 @@ func main() {
 		if err != nil {
 			fail(11, "Failed to listen for apron.chat on socket: %v\n", err)
 		}
-		printLinks(links, address, bind.room())
+		printLinks(links, address, bind.roomID())
 		server := &http.Server{Handler: gateway.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			fmt.Fprintln(os.Stderr, server.Serve(apronListener))

@@ -89,7 +89,9 @@ func (r *Room) SetCommands(commands Commands) {
 }
 
 // Commands returns the room's command handlers.
-func (r *Room) Commands() Commands { return r.commands }
+func (r *Room) Commands() Commands {
+	return r.commands
+}
 
 // Close the room and all the users it contains.
 func (r *Room) Close() {
@@ -185,9 +187,9 @@ func (r *Room) History(u *message.User) {
 	}
 }
 
-// HistoryBuffer returns the room's recent message history.
-func (r *Room) HistoryBuffer() *message.History {
-	return r.history
+// HistoryEntries returns a copy of the room's recent message history.
+func (r *Room) HistoryEntries() []message.Message {
+	return r.history.Get(historyLen)
 }
 
 // Join the room as a user, will announce.

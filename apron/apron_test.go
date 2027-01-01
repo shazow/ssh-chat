@@ -25,6 +25,7 @@ import (
 
 	sshchat "github.com/shazow/ssh-chat"
 	"github.com/shazow/ssh-chat/chat/message"
+	"github.com/shazow/ssh-chat/set"
 	"github.com/shazow/ssh-chat/sshd"
 )
 
@@ -94,7 +95,7 @@ type sshUser struct {
 // ssh connects an SSH user, and waits for its join.
 func (c *testChat) ssh(name string) *sshUser {
 	c.t.Helper()
-	return c.sshWith(name, sshd.NewClientConfig(name))
+	return c.sshWithConfig(name, sshd.NewClientConfig(name))
 }
 
 // sshOp connects an SSH user who is op, and waits for its join.
@@ -105,10 +106,10 @@ func (c *testChat) sshOp(name string) *sshUser {
 		c.t.Fatal(err)
 	}
 	c.auth.Op(key.PublicKey(), 0)
-	return c.sshWith(name, sshd.NewClientConfigWithKey(name, key))
+	return c.sshWithConfig(name, sshd.NewClientConfigWithKey(name, key))
 }
 
-func (c *testChat) sshWith(name string, config *ssh.ClientConfig) *sshUser {
+func (c *testChat) sshWithConfig(name string, config *ssh.ClientConfig) *sshUser {
 	c.t.Helper()
 	conn, err := ssh.Dial("tcp", c.sshAddr, config)
 	if err != nil {
@@ -222,8 +223,9 @@ func post(t *testing.T, c *aprontest.Client, text string) protocol.MessageResult
 	return result
 }
 
-// say posts a line, or runs a command, as a member, past the rate limit.
-func (c *testChat) say(name, line string) {
+// handleAs posts a line, or runs a command, as a member, past the rate
+// limit: the room handles it as if typed.
+func (c *testChat) handleAs(name, line string) {
 	c.t.Helper()
 	member, ok := c.host.MemberByID(name)
 	if !ok {
@@ -238,9 +240,9 @@ func run(t *testing.T, c *aprontest.Client, line string) {
 	call[protocol.CommandResult](t, c, "command", protocol.CommandParams{Body: protocol.Body{Text: line}})
 }
 
-// member waits for a membership of the user named name, and returns the
-// user.
-func member(t *testing.T, c *aprontest.Client, name string, joined bool) protocol.User {
+// expectMembership waits for a membership of the user named name, and
+// returns the user.
+func expectMembership(t *testing.T, c *aprontest.Client, name string, joined bool) protocol.User {
 	t.Helper()
 	var user protocol.User
 	expect(t, c, func(u protocol.RoomUpdate) bool {
@@ -257,14 +259,14 @@ func member(t *testing.T, c *aprontest.Client, name string, joined bool) protoco
 	return user
 }
 
-// roles waits for a user notification with userID's roles, in its "you" or
-// "new" field, and returns them, empty if cleared.
-func roles(t *testing.T, c *aprontest.Client, role, userID string) []string {
+// expectRoles waits for a user notification with userID's roles, in its
+// "you" or "new" field, and returns them, empty if cleared.
+func expectRoles(t *testing.T, c *aprontest.Client, field, userID string) []string {
 	t.Helper()
 	var got []string
 	expect(t, c, func(u protocol.UserUpdate) bool {
 		user := u.New
-		if role == "you" {
+		if field == "you" {
 			user = u.You
 		}
 		got = user.Roles
@@ -287,7 +289,7 @@ func TestChatBothWays(t *testing.T) {
 	})
 	alice.expect("ada joined")
 	// A join is a membership, not a message.
-	member(t, ada, "ada", true)
+	expectMembership(t, ada, "ada", true)
 
 	// Apron to SSH.
 	if result := post(t, ada, "hello from apron"); result.MessageID == 0 {
@@ -298,7 +300,7 @@ func TestChatBothWays(t *testing.T) {
 	// SSH to Apron, with the sender as a stable user.
 	alice.say("hello from ssh")
 	got := expect(t, ada, said("hello from ssh"))
-	if got.From.Name != "alice" || got.MessageID == 0 || got.RoomID != DefaultRoom {
+	if got.From.Name != "alice" || got.MessageID == 0 || got.RoomID != DefaultRoomID {
 		t.Fatalf("snapshot: %+v", got)
 	}
 	live := got
@@ -433,7 +435,7 @@ func TestAddressLimited(t *testing.T) {
 	}
 	for ctx := within(t); ; {
 		c.gateway.mu.Lock()
-		n := len(c.gateway.conns)
+		n := len(c.gateway.addrConns)
 		c.gateway.mu.Unlock()
 		if n == 0 {
 			break
@@ -478,7 +480,7 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 
 	// The room lists everyone, SSH users too, with their roles and status.
 	list := call[protocol.RoomListResult](t, ada, "room_list", protocol.RoomListParams{Filter: protocol.RoomsJoined, Members: true})
-	if len(list.Joined) != 1 || list.Joined[0].RoomID != DefaultRoom || list.Joined[0].Title != DefaultRoom || list.Joined[0].LatestLogID == 0 || list.Joined[0].HistoryLogID.Or(0) == 0 {
+	if len(list.Joined) != 1 || list.Joined[0].RoomID != DefaultRoomID || list.Joined[0].Title != DefaultRoomID || list.Joined[0].LatestLogID == 0 || list.Joined[0].HistoryLogID.Or(0) == 0 {
 		t.Fatalf("room_list: %+v", list)
 	}
 	users := map[string]protocol.CurrentUser{}
@@ -491,7 +493,7 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	opID := users["op"].UserID
 
 	// History has what was said before ada came, and joins as memberships.
-	page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{RoomID: DefaultRoom})
+	page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{RoomID: DefaultRoomID})
 	var texts, joined []string
 	for _, m := range page.Messages {
 		texts = append(texts, m.Body.Text)
@@ -523,20 +525,20 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 
 	// room_leave of another user is /kick, for ops only.
 	c.ssh("bob")
-	kick := protocol.RoomLeaveParams{RoomID: DefaultRoom, UserID: member(t, ada, "bob", true).UserID}
+	kick := protocol.RoomLeaveParams{RoomID: DefaultRoomID, UserID: expectMembership(t, ada, "bob", true).UserID}
 	if _, err := ada.Call(within(t), "room_leave", kick); !errors.Is(err, protocol.ErrDenied) {
 		t.Fatalf("a non-op removed someone: %v", err)
 	}
-	c.say("op", "/op ada")
+	c.handleAs("op", "/op ada")
 	expect(t, ada, said("Made op"))
 	call[protocol.OK](t, ada, "room_leave", kick)
 	op.expect("bob was kicked by ada")
-	member(t, ada, "bob", false)
+	expectMembership(t, ada, "bob", false)
 
 	// There is one room, which can't be changed or left.
 	for method, p := range map[string]any{
 		"room_set":   map[string]any{"title": "another"},
-		"room_leave": protocol.RoomLeaveParams{RoomID: DefaultRoom},
+		"room_leave": protocol.RoomLeaveParams{RoomID: DefaultRoomID},
 	} {
 		if _, err := ada.Call(within(t), method, p); !errors.Is(err, protocol.ErrDenied) {
 			t.Errorf("%s: %v", method, err)
@@ -555,10 +557,10 @@ func TestRoomList(t *testing.T) {
 	}{
 		{map[string]any{}, 1, 0},
 		{map[string]any{"members": true}, 1, 1},
-		{map[string]any{"room_id": DefaultRoom, "parent_room_id": "elsewhere"}, 1, 0},
-		{map[string]any{"parent_room_id": DefaultRoom, "members": true}, 0, 0},
+		{map[string]any{"room_id": DefaultRoomID, "parent_room_id": "elsewhere"}, 1, 0},
+		{map[string]any{"parent_room_id": DefaultRoomID, "members": true}, 0, 0},
 		{map[string]any{"filter": "not_joined", "members": true}, 0, 0},
-		{map[string]any{"room_id": DefaultRoom, "filter": "not_joined", "members": true}, 0, 0},
+		{map[string]any{"room_id": DefaultRoomID, "filter": "not_joined", "members": true}, 0, 0},
 	} {
 		list := call[protocol.RoomListResult](t, ada, "room_list", tc.params)
 		if len(list.Joined) != tc.joined || len(list.NotJoined) != 0 || len(list.Users) != tc.users {
@@ -594,10 +596,10 @@ func TestHistoryFollowsTheBuffer(t *testing.T) {
 	c := newChat(t)
 	c.ssh("bob")
 	ada, _ := c.signIn("ada")
-	member(t, ada, "ada", true)
+	expectMembership(t, ada, "ada", true)
 	lower := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{}).HistoryLogID
 	for i := range 25 {
-		c.say("ada", fmt.Sprintf("line %d", i))
+		c.handleAs("ada", fmt.Sprintf("line %d", i))
 	}
 	full := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
 	if full.HistoryLogID <= lower || full.FirstLogID != full.HistoryLogID || len(full.Messages) != 20 {
@@ -633,7 +635,7 @@ func TestHistoryFollowsTheBuffer(t *testing.T) {
 	// Once the buffer passes the record, another takes its place, and the
 	// log's lower bound never moves back.
 	for i := range 25 {
-		c.say("ada", fmt.Sprintf("more %d", i))
+		c.handleAs("ada", fmt.Sprintf("more %d", i))
 		page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
 		if page.HistoryLogID < lower {
 			t.Fatalf("history_log_id moved back: %s -> %s", lower, page.HistoryLogID)
@@ -651,18 +653,18 @@ func TestOpRemovalReachesClients(t *testing.T) {
 	op := c.sshOp("op")
 	ada, adaUser := c.signIn("ada")
 	bea, _ := c.signIn("bea")
-	if others := roles(t, bea, "new", adaUser.UserID); len(others) != 0 {
+	if others := expectRoles(t, bea, "new", adaUser.UserID); len(others) != 0 {
 		t.Fatalf("ada at bea's sign-in: roles %s, not []", others)
 	}
 
 	op.say("/op ada")
 	expect(t, ada, said("Made op"))
-	if you, others := roles(t, ada, "you", adaUser.UserID), roles(t, bea, "new", adaUser.UserID); !slices.Equal(you, []string{"op"}) || !slices.Equal(others, []string{"op"}) {
+	if you, others := expectRoles(t, ada, "you", adaUser.UserID), expectRoles(t, bea, "new", adaUser.UserID); !slices.Equal(you, []string{"op"}) || !slices.Equal(others, []string{"op"}) {
 		t.Fatalf("op: you %s, others %s", you, others)
 	}
 	op.say("/op ada remove")
 	expect(t, ada, said("Removed op"))
-	for _, got := range [][]string{roles(t, ada, "you", adaUser.UserID), roles(t, bea, "new", adaUser.UserID)} {
+	for _, got := range [][]string{expectRoles(t, ada, "you", adaUser.UserID), expectRoles(t, bea, "new", adaUser.UserID)} {
 		if len(got) != 0 {
 			t.Fatalf("op taken away: roles %s, not []", got)
 		}
@@ -755,8 +757,9 @@ func TestMessageReachesOthersBeforeItsResult(t *testing.T) {
 	}
 }
 
-// The room never waits for the gateway, which may be waiting for the room,
-// and a member that falls too far behind is closed, as a slow SSH user is.
+// The room never waits for the gateway, which may be waiting for the room.
+// A member half way to falling too far behind is told, and one that falls
+// too far behind is closed, as a slow SSH user is.
 func TestFallingBehindCloses(t *testing.T) {
 	c := newChat(t)
 	c.ssh("alice")
@@ -781,6 +784,11 @@ func TestFallingBehindCloses(t *testing.T) {
 	for i := range maxQueued + 100 {
 		c.host.HandleMsg(message.NewPublicMsg(fmt.Sprintf("more %d", i), alice.User))
 	}
+	expect(t, ada, said("falling behind"))
+	f, err := ada.Expect(within(t), func(f aprontest.Frame) bool { return f.Error != nil && f.ID == "" && f.Method == "" })
+	if err != nil || !strings.Contains(f.Error.Message, "behind") {
+		t.Fatalf("closed with %v, %v; want that it fell behind", f.Error, err)
+	}
 	if _, err := ada.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, protocol.ErrClosed) {
 		t.Fatalf("the connection stayed open: %v", err)
 	}
@@ -795,9 +803,12 @@ func TestMessagesArriveInLogOrder(t *testing.T) {
 	sender, _ := c.host.MemberByID("ada")
 	member, _ := c.host.MemberByID("bob")
 	first, second := message.NewPublicMsg("first", sender.User), message.NewPublicMsg("second", sender.User)
-	// As two posts at once may do.
-	c.host.HistoryBuffer().Add(first)
-	c.host.HistoryBuffer().Add(second)
+	// As two posts at once may do. Ignoring ada keeps the room from sending
+	// them to bob.
+	member.User.Ignored.Add(set.Itemize(sender.ID(), sender.User))
+	c.host.HandleMsg(first)
+	c.host.HandleMsg(second)
+	member.User.Ignored.Remove(sender.ID())
 	member.User.Send(second)
 	member.User.Send(first)
 	member.User.Send(message.NewPublicMsg("third", sender.User))
@@ -967,7 +978,7 @@ func TestLinkRateLimited(t *testing.T) {
 	link := c.link()
 	postAs := func(user string) error {
 		_, err := aprontest.Call[protocol.MessageResult](within(t), link, "message", map[string]any{
-			"room_id": DefaultRoom, "body": map[string]string{"text": "one\ntwo\nthree"}, "ext": as(user),
+			"room_id": DefaultRoomID, "body": map[string]string{"text": "one\ntwo\nthree"}, "ext": as(user),
 		})
 		return err
 	}
@@ -1058,17 +1069,17 @@ func TestUserIDs(t *testing.T) {
 	}
 
 	c := newChatWith(t, hostKey)
-	alice := c.sshWith("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
+	alice := c.sshWithConfig("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
 	aliceID := c.userID("alice")
 	give("alice", aliceID)
-	c.sshWith("bob", sshd.NewClientConfigWithKey("bob", bobKey))
+	c.sshWithConfig("bob", sshd.NewClientConfigWithKey("bob", bobKey))
 	give("bob", c.userID("bob"))
 	c.ssh("gina")
 	give("gina", c.userID("gina"))
 	_, ada := c.signIn("ada")
 	give("ada", ada.UserID)
 	// A second connection with alice's key gets its own user_id.
-	c.sshWith("twin", sshd.NewClientConfigWithKey("twin", aliceKey))
+	c.sshWithConfig("twin", sshd.NewClientConfigWithKey("twin", aliceKey))
 	give("twin", c.userID("twin"))
 
 	// alice comes back as the same user.
@@ -1077,7 +1088,7 @@ func TestUserIDs(t *testing.T) {
 	watcher.expect("alice: hello")
 	alice.say("/exit")
 	watcher.expect("alice left")
-	c.sshWith("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
+	c.sshWithConfig("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
 	if id := c.userID("alice"); id != aliceID {
 		t.Errorf("alice came back as %s, was %s", id, aliceID)
 	}
@@ -1088,16 +1099,16 @@ func TestUserIDs(t *testing.T) {
 	give("gina again", c.userID("gina"))
 	_, ada = c.signIn("ada")
 	give("ada again", ada.UserID)
-	c.sshWith("bob", sshd.NewClientConfigWithKey("bob", bobKey))
+	c.sshWithConfig("bob", sshd.NewClientConfigWithKey("bob", bobKey))
 	give("bob", c.userID("bob"))
-	c.sshWith("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
+	c.sshWithConfig("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
 	if id := c.userID("alice"); id != aliceID {
 		t.Errorf("alice is %s after a restart, was %s", id, aliceID)
 	}
 
 	// Another server gives alice's key another user_id.
 	c = newChat(t)
-	c.sshWith("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
+	c.sshWithConfig("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
 	if id := c.userID("alice"); id == aliceID {
 		t.Errorf("alice has user_id %s on another server too", id)
 	}
@@ -1192,7 +1203,7 @@ func TestMentions(t *testing.T) {
 
 	// History has the same.
 	found := 0
-	for _, m := range call[protocol.HistoryResult](t, gina, "history", protocol.HistoryParams{RoomID: DefaultRoom}).Messages {
+	for _, m := range call[protocol.HistoryResult](t, gina, "history", protocol.HistoryParams{RoomID: DefaultRoomID}).Messages {
 		switch {
 		case strings.HasSuffix(m.Body.Text, "pong"):
 			check(m.Body, "@"+aliceID+" pong", aliceID)
@@ -1262,7 +1273,7 @@ func as(user string) map[string]any {
 func sayAs(t *testing.T, link *aprontest.Client, user, text string, mentions ...string) {
 	t.Helper()
 	call[protocol.MessageResult](t, link, "message", map[string]any{
-		"room_id": DefaultRoom, "body": protocol.Body{Text: text, Mentions: mentions}, "ext": as(user),
+		"room_id": DefaultRoomID, "body": protocol.Body{Text: text, Mentions: mentions}, "ext": as(user),
 	})
 }
 
@@ -1281,7 +1292,7 @@ func TestLink(t *testing.T) {
 	}
 	// The link is named by its host, and the room lists it.
 	ada.expect("@mirror.example joined")
-	listed := call[protocol.RoomListResult](t, link, "room_list", map[string]any{"room_id": DefaultRoom, "members": true})
+	listed := call[protocol.RoomListResult](t, link, "room_list", map[string]any{"room_id": DefaultRoomID, "members": true})
 	if len(listed.Joined) != 1 || !slices.Equal(remote.Links(listed.Joined[0].Ext), []string{testMirror}) {
 		t.Fatalf("the link's room_list: %+v", listed)
 	}
@@ -1324,12 +1335,12 @@ func TestLink(t *testing.T) {
 	// A rename keeps "@host".
 	call[protocol.CurrentUser](t, link, "me", map[string]any{"name": "robert", "ext": as("bob")})
 	ada.expect("bob@mirror.example is now known as robert@mirror.example")
-	call[protocol.OK](t, link, "room_leave", map[string]any{"room_id": DefaultRoom, "ext": as("bob")})
+	call[protocol.OK](t, link, "room_leave", map[string]any{"room_id": DefaultRoomID, "ext": as("bob")})
 	ada.expect("robert@mirror.example left")
 
 	// A user who comes back keeps its user_id, and the server keeps its
 	// requests for deduplication, once its first member leaves the log.
-	again := `{"method":"message","id":"again","params":{"room_id":"` + DefaultRoom + `","body":{"text":"back"},"ext":{"remote":{"user_id":"bob"}}}}`
+	again := `{"method":"message","id":"again","params":{"room_id":"` + DefaultRoomID + `","body":{"text":"back"},"ext":{"remote":{"user_id":"bob"}}}}`
 	resend := func() aprontest.Frame {
 		t.Helper()
 		if err := link.Send(within(t), []byte(again)); err != nil {
@@ -1344,7 +1355,7 @@ func TestLink(t *testing.T) {
 	first := resend()
 	ada.expectEach("bob@mirror.example joined", "bob@mirror.example: back")
 	for i := range 25 {
-		c.say("ada", fmt.Sprint("filler ", i))
+		c.handleAs("ada", fmt.Sprint("filler ", i))
 	}
 	// history has the gateway catch up with the room first.
 	call[protocol.HistoryResult](t, link, "history", protocol.HistoryParams{})
@@ -1364,15 +1375,15 @@ func TestLinkOps(t *testing.T) {
 	sayAs(t, link, "bob", "hello")
 	op.expectEach("bob@mirror.example joined", "bob@mirror.example: hello")
 	for _, line := range []string{"/ban bob@mirror.example", "/rename bob@mirror.example bob", "/msg bob@mirror.example psst"} {
-		c.say("op", line)
+		c.handleAs("op", line)
 		op.expect("bob@mirror.example is on another server")
 	}
-	c.say("op", "/kick bob@mirror.example")
+	c.handleAs("op", "/kick bob@mirror.example")
 	op.expectEach("bob@mirror.example was kicked by op", "bob@mirror.example left")
 	sayAs(t, link, "bob", "back")
 	op.expectEach("bob@mirror.example joined", "bob@mirror.example: back")
 
-	c.say("op", "/mute bob@mirror.example")
+	c.handleAs("op", "/mute bob@mirror.example")
 	op.expect("Muted: bob@mirror.example")
 	sayAs(t, link, "bob", "quiet")
 	c.gateway.mu.Lock()
@@ -1384,14 +1395,14 @@ func TestLinkOps(t *testing.T) {
 	c.gateway.mu.Unlock()
 
 	// Kicking the link removes its users too.
-	c.say("op", "/kick @mirror.example")
+	c.handleAs("op", "/kick @mirror.example")
 	op.expectEach("@mirror.example was kicked by op", "bob@mirror.example left")
 
 	alice := c.ssh("alice")
-	c.say("op", "/rename alice alice @")
+	c.handleAs("op", "/rename alice alice @")
 	alice.expect(`Assigned symbol "@"`)
-	c.say("op", "/msg alice hi")
+	c.handleAs("op", "/msg alice hi")
 	alice.expect("[PM from op] hi")
-	c.say("op", "/ban alice")
+	c.handleAs("op", "/ban alice")
 	op.expect("alice was banned by op")
 }

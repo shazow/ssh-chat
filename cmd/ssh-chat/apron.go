@@ -36,15 +36,15 @@ func parseApronBind(bind string) (apronBind, error) {
 	return apronBind{listen: ":443", domain: bind}, nil
 }
 
-// room returns the room_id: the domain or host name, or apron.DefaultRoom.
-func (b apronBind) room() string {
+// roomID returns the room_id: the domain or host name, or apron.DefaultRoomID.
+func (b apronBind) roomID() string {
 	if b.domain != "" {
 		return b.domain
 	}
 	if host, _, _ := net.SplitHostPort(b.listen); strings.Contains(host, ".") && net.ParseIP(host) == nil {
 		return host
 	}
-	return apron.DefaultRoom
+	return apron.DefaultRoomID
 }
 
 // open listens, with TLS from Let's Encrypt for a domain, prints where, and
@@ -60,7 +60,7 @@ func (b apronBind) open() (net.Listener, string, error) {
 			host = "localhost"
 		}
 		host = net.JoinHostPort(host, port)
-		printApron("ws://"+host+"/", "http://"+host+"/")
+		printApronAddress("ws://"+host+"/", "http://"+host+"/")
 		return l, "ws://" + host + "/", nil
 	}
 	cache, err := os.UserCacheDir()
@@ -73,7 +73,7 @@ func (b apronBind) open() (net.Listener, string, error) {
 		HostPolicy: autocert.HostWhitelist(b.domain),
 		Cache:      autocert.DirCache(filepath.Join(cache, "ssh-chat", "autocert")),
 	}
-	printApron("wss://"+b.domain+"/", "https://"+b.domain+"/")
+	printApronAddress("wss://"+b.domain+"/", "https://"+b.domain+"/")
 	return tls.NewListener(l, m.TLSConfig()), "wss://" + b.domain + "/", nil
 }
 
@@ -85,8 +85,9 @@ func printLinks(links remote.Tokens, address, room string) {
 	}
 }
 
-// printApron prints the address for apron.chat clients, and for browsers.
-func printApron(address, web string) {
+// printApronAddress prints the address for apron.chat clients, and for
+// browsers.
+func printApronAddress(address, web string) {
 	fmt.Printf("Listening for apron.chat on %s\n", address)
 	fmt.Printf("Serving %s with a redirect to %s\n", web, protocol.Link{Server: address}.URL(protocol.LinkPage))
 }
