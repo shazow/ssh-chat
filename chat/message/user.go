@@ -155,6 +155,11 @@ func (u *User) Close() {
 // Consume message buffer into the handler. Will block, should be called in a
 // goroutine.
 func (u *User) Consume() {
+	u.ConsumeFunc(func(m Message) { u.HandleMsg(m) })
+}
+
+// ConsumeFunc is like Consume, but hands each message to handle.
+func (u *User) ConsumeFunc(handle func(Message)) {
 	for {
 		select {
 		case <-u.done:
@@ -163,7 +168,7 @@ func (u *User) Consume() {
 			if !ok {
 				return
 			}
-			u.HandleMsg(m)
+			handle(m)
 		}
 	}
 }

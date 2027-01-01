@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"os/user"
 	"strings"
+	"time"
 
 	"github.com/alexcesaro/log"
 	"github.com/alexcesaro/log/golog"
@@ -16,6 +17,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	sshchat "github.com/shazow/ssh-chat"
+	"github.com/shazow/ssh-chat/apron"
 	"github.com/shazow/ssh-chat/chat"
 	"github.com/shazow/ssh-chat/chat/message"
 	"github.com/shazow/ssh-chat/sshd"
@@ -39,6 +41,8 @@ type Options struct {
 	Allowlist  string   `long:"allowlist" description:"Optional file of public keys who are allowed to connect."`
 	Whitelist  string   `long:"whitelist" dexcription:"Old name for allowlist option"`
 	Passphrase string   `long:"unsafe-passphrase" description:"Require an interactive passphrase to connect. Allowlist feature is more secure."`
+
+	ApronBind string `long:"apron-bind" description:"Host and port, or domain with AutoTLS, to serve apron.chat clients on, such as :8080 or ssh.chat. Any origin may connect. Must face clients directly, not a proxy: limits are by address."`
 
 	RequirePubkey bool `long:"require-pubkey" description:"Refuse connections that do not present a public key, so every user has a key fingerprint. Any key is accepted. Has no effect with --unsafe-passphrase."`
 }
@@ -190,6 +194,22 @@ func main() {
 	}
 
 	go host.Serve()
+
+	if options.ApronBind != "" {
+		bind, err := parseApronBind(options.ApronBind)
+		if err != nil {
+			fail(9, "Invalid --apron-bind %q: %v\n", options.ApronBind, err)
+		}
+		gateway := apron.New(apron.Config{Host: host, Auth: auth, Version: Version, RoomID: bind.roomID()})
+		apronListener, err := bind.open()
+		if err != nil {
+			fail(10, "Failed to listen for apron.chat on socket: %v\n", err)
+		}
+		server := &http.Server{Handler: gateway.Handler(), ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			fmt.Fprintln(os.Stderr, server.Serve(apronListener))
+		}()
+	}
 
 	// Construct interrupt handler
 	sig := make(chan os.Signal, 1)

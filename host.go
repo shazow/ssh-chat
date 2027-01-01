@@ -20,7 +20,8 @@ import (
 	"github.com/shazow/ssh-chat/sshd"
 )
 
-const maxInputLength int = 1024
+// MaxInputLength is the most bytes in one line of input.
+const MaxInputLength int = 1024
 
 // GetPrompt will render the terminal prompt string based on the user.
 func GetPrompt(user *message.User) string {
@@ -88,6 +89,13 @@ func (h *Host) SetMotd(motd string) {
 	h.mu.Lock()
 	h.motd = motd
 	h.mu.Unlock()
+}
+
+// Motd returns the host's message of the day.
+func (h *Host) Motd() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.motd
 }
 
 func (h *Host) isOp(conn sshd.Connection) bool {
@@ -181,7 +189,7 @@ func (h *Host) Connect(term *sshd.Terminal) {
 
 	// Should the user be op'd on join?
 	if h.isOp(term.Conn) {
-		member.IsOp = true
+		member.SetOp(true)
 	}
 	ratelimit := rateio.NewSimpleLimiter(3, time.Second*3)
 
@@ -206,7 +214,7 @@ func (h *Host) Connect(term *sshd.Terminal) {
 			user.Send(message.NewSystemMsg("Message rejected: Rate limiting is in effect.", user))
 			continue
 		}
-		if len(line) > maxInputLength {
+		if len(line) > MaxInputLength {
 			user.Send(message.NewSystemMsg("Message rejected: Input too long.", user))
 			continue
 		}
@@ -623,7 +631,7 @@ func (h *Host) InitCommands(c *chat.Commands) {
 			if !ok {
 				return errors.New("user not found")
 			}
-			member.IsOp = opValue
+			member.SetOp(opValue)
 
 			id := member.Identifier.(*Identity)
 			h.auth.Op(id.PublicKey(), until)
@@ -807,7 +815,7 @@ func (h *Host) InitCommands(c *chat.Commands) {
 		}
 		var kicked []string
 		forConnectedUsers(func(user *chat.Member, pk ssh.PublicKey) error {
-			if h.auth.CheckPublicKey(pk) != nil && !user.IsOp { // we do this check here as well for ops without keys
+			if h.auth.CheckPublicKey(pk) != nil && !user.IsOp() { // we do this check here as well for ops without keys
 				kicked = append(kicked, user.Name())
 				user.Close()
 			}

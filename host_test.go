@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shazow/ssh-chat/chat/message"
 	"github.com/shazow/ssh-chat/sshd"
@@ -26,11 +27,12 @@ func stripPrompt(s string) string {
 	if endPos := strings.Index(s, "\x1b[K-> "); endPos > 0 {
 		return s[endPos+6:]
 	}
-	if endPos := strings.Index(s, "] "); endPos > 0 {
-		return s[endPos+2:]
-	}
+	// Check "-> " first, as a system message may hold "] ".
 	if strings.HasPrefix(s, "-> ") {
 		return s[3:]
+	}
+	if endPos := strings.Index(s, "] "); endPos > 0 {
+		return s[endPos+2:]
 	}
 	return s
 }
@@ -117,34 +119,41 @@ func TestHostNameCollision(t *testing.T) {
 	}
 	go host.Serve()
 
-	g := errgroup.Group{}
-
-	// First client
-	g.Go(func() error {
-		return sshd.ConnectShell(s.Addr().String(), "foo", func(r io.Reader, w io.WriteCloser) error {
-			// second client
-			name := (<-newUsers).Name()
-			if name != "Guest1" {
-				t.Errorf("Second client did not get Guest1 name: %q", name)
-			}
-			return nil
-		})
-	})
-
-	// Second client
-	g.Go(func() error {
-		// first client
-		name := (<-newUsers).Name()
-		if name != "foo" {
-			t.Errorf("First client did not get foo name: %q", name)
+	// Take the joins in order, as a client may be ready before its join.
+	joined := func() string {
+		t.Helper()
+		select {
+		case u := <-newUsers:
+			return u.Name()
+		case <-time.After(10 * time.Second):
+			t.Fatal("no user joined")
+			return ""
 		}
-		return sshd.ConnectShell(s.Addr().String(), "foo", func(r io.Reader, w io.WriteCloser) error {
-			return nil
+	}
+	done := make(chan struct{})
+	g := errgroup.Group{}
+	defer func() {
+		close(done)
+		if err := g.Wait(); err != nil {
+			t.Error(err)
+		}
+	}()
+	connect := func() {
+		g.Go(func() error {
+			return sshd.ConnectShell(s.Addr().String(), "foo", func(r io.Reader, w io.WriteCloser) error {
+				<-done
+				return nil
+			})
 		})
-	})
+	}
 
-	if err := g.Wait(); err != nil {
-		t.Error(err)
+	connect()
+	if name := joined(); name != "foo" {
+		t.Errorf("First client did not get foo name: %q", name)
+	}
+	connect()
+	if name := joined(); name != "Guest1" {
+		t.Errorf("Second client did not get Guest1 name: %q", name)
 	}
 }
 
@@ -204,13 +213,17 @@ func TestHostAllowlistCommand(t *testing.T) {
 	}
 
 	kickSignal := make(chan struct{})
+	barReady := make(chan struct{})
 	clientKey, err := sshd.NewRandomSigner(1024)
 	if err != nil {
 		t.Fatal(err)
 	}
 	clientKeyFP := sshd.Fingerprint(clientKey.PublicKey())
 	go sshd.ConnectShellWithKey(s.Addr().String(), "bar", clientKey, func(r io.Reader, w io.WriteCloser) error {
+		close(barReady)
 		<-kickSignal
+		// Wait for the kick to close the connection.
+		_, _ = io.Copy(io.Discard, r)
 		n, err := w.Write([]byte("alive and well"))
 		if n != 0 || err == nil {
 			t.Error("could write after being kicked")
@@ -221,6 +234,8 @@ func TestHostAllowlistCommand(t *testing.T) {
 	sshd.ConnectShell(s.Addr().String(), "foo", func(r io.Reader, w io.WriteCloser) error {
 		<-users
 		<-users
+		// Wait for bar to connect before kicking it.
+		<-barReady
 		m, ok := host.MemberByID("foo")
 		if !ok {
 			t.Fatal("can't get member foo")
@@ -248,7 +263,7 @@ func TestHostAllowlistCommand(t *testing.T) {
 
 		sendCmd("/allowlist")
 		assertLineEq("Err: must be op\r")
-		m.IsOp = true
+		m.SetOp(true)
 		sendCmd("/allowlist")
 		for _, expected := range [...]string{"Usage", "help", "on, off", "add, remove", "import", "reload", "reverify", "status"} {
 			if !scanner.Scan() {
@@ -354,7 +369,7 @@ func TestHostKick(t *testing.T) {
 			if member == nil {
 				return errors.New("failed to load MemberByID")
 			}
-			member.IsOp = true
+			member.SetOp(true)
 
 			// Change nicks, make sure op sticks
 			w.Write([]byte("/nick quux\r\n"))
@@ -366,11 +381,16 @@ func TestHostKick(t *testing.T) {
 			scanner.Scan() // Connected message
 
 			w.Write([]byte("/kick bar\r\n"))
-			scanner.Scan() // Prompt
-
-			scanner.Scan() // Kick result
-			if actual, expected := stripPrompt(scanner.Text()), " * bar was kicked by quux.\r"; actual != expected {
-				t.Errorf("Failed to detect kick:\n Got: %q;\nWant: %q", actual, expected)
+			// The kick result is in the next three lines, in any order.
+			const expected = " * bar was kicked by quux.\r"
+			var got []string
+			for len(got) < 3 && scanner.Scan() {
+				if got = append(got, stripPrompt(scanner.Text())); got[len(got)-1] == expected {
+					break
+				}
+			}
+			if len(got) == 0 || got[len(got)-1] != expected {
+				t.Errorf("Failed to detect kick:\n Got: %q;\nWant: %q", got, expected)
 			}
 
 			kicked <- struct{}{}
@@ -387,17 +407,16 @@ func TestHostKick(t *testing.T) {
 
 			<-kicked
 
+			// Read until the kick closes the connection.
+			for scanner.Scan() {
+			}
+			if err := scanner.Err(); err != nil {
+				return err
+			}
 			if _, err := w.Write([]byte("am I still here?\r\n")); err != io.EOF {
 				return errors.New("expected to be kicked")
 			}
-
-			scanner.Scan()
-			if err := scanner.Err(); err == io.EOF {
-				// All good, we got kicked.
-				return nil
-			} else {
-				return err
-			}
+			return nil
 		})
 	})
 
