@@ -194,14 +194,14 @@ func post(t *testing.T, c *aprontest.Client, text string) protocol.MessageResult
 	return result
 }
 
-// say posts a line as a member, past the rate limit.
+// say posts a line, or runs a command, as a member, past the rate limit.
 func (c *testChat) say(name, line string) {
 	c.t.Helper()
 	member, ok := c.host.MemberByID(name)
 	if !ok {
 		c.t.Fatalf("no member %s", name)
 	}
-	c.host.HandleMsg(message.NewPublicMsg(line, member.User))
+	c.host.HandleMsg(message.ParseInput(line, member.User))
 }
 
 // run runs a command line, failing on an error reply.
@@ -505,9 +505,7 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	if _, err := ada.Call(within(t), "room_leave", kick); !errors.Is(err, protocol.ErrDenied) {
 		t.Fatalf("a non-op removed someone: %v", err)
 	}
-	// Past the op's SSH rate limit.
-	opMember, _ := c.host.MemberByID("op")
-	c.host.HandleMsg(message.ParseInput("/op ada", opMember.User))
+	c.say("op", "/op ada")
 	expect(t, ada, said("Made op"))
 	call[protocol.OK](t, ada, "room_leave", kick)
 	op.expect("bob was kicked by ada")
