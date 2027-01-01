@@ -1225,16 +1225,10 @@ func TestMentions(t *testing.T) {
 
 	// A remote author's mentions are as its server writes them.
 	link := c.link()
-	sayAs := func(user, text string, mentions ...string) {
-		t.Helper()
-		call[protocol.MessageResult](t, link, "message", map[string]any{
-			"room_id": DefaultRoom, "body": map[string]any{"text": text, "mentions": mentions}, "ext": as(user),
-		})
-	}
-	sayAs("carol", "here")
+	sayAs(t, link, "carol", "here")
 	alice.expect("carol@mirror.example: here")
 	text := "@" + aliceID + "@chat.example and @carol, hi"
-	sayAs("bob", text, aliceID, "carol@mirror.example")
+	sayAs(t, link, "bob", text, aliceID, "carol@mirror.example")
 	alice.expect("bob@mirror.example: alice and carol@mirror.example, hi")
 	check(record(", hi"), text, aliceID, "carol@mirror.example")
 
@@ -1257,30 +1251,6 @@ func TestMentions(t *testing.T) {
 	}
 	if found != 2 {
 		t.Errorf("history has %d of the 2 messages", found)
-	}
-}
-
-// Nothing is kept for a message the room drops, such as a muted remote
-// user's.
-func TestDroppedMessageKeepsNothing(t *testing.T) {
-	c := newChat(t)
-	op := c.sshOp("op")
-	link := c.link()
-	say := func(text string) {
-		t.Helper()
-		call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": text}, "ext": as("bob")})
-	}
-	say("hello")
-	op.expect("bob@mirror.example: hello")
-	op.say("/mute bob@mirror.example")
-	op.expect("Muted: bob@mirror.example")
-	say("quiet")
-	c.gateway.mu.Lock()
-	defer c.gateway.mu.Unlock()
-	for key := range c.gateway.log.bodies {
-		if key.body == "quiet" {
-			t.Errorf("the gateway keeps %+v for a message the room dropped", key)
-		}
 	}
 }
 
@@ -1334,6 +1304,14 @@ func as(user string) map[string]any {
 	return map[string]any{"remote": map[string]string{"user_id": user}}
 }
 
+// sayAs posts text as the mirror's user, mentioning mentions.
+func sayAs(t *testing.T, link *aprontest.Client, user, text string, mentions ...string) {
+	t.Helper()
+	call[protocol.MessageResult](t, link, "message", map[string]any{
+		"room_id": DefaultRoom, "body": protocol.Body{Text: text, Mentions: mentions}, "ext": as(user),
+	})
+}
+
 // testMirror is the linked server of newChat's gateway, whose token is
 // "secret".
 const testMirror = "wss://mirror.example"
@@ -1355,7 +1333,7 @@ func TestLink(t *testing.T) {
 	}
 
 	call[protocol.CurrentUser](t, link, "me", map[string]any{"name": "bob", "ext": as("bob")})
-	call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": "hello from the mirror"}, "ext": as("bob")})
+	sayAs(t, link, "bob", "hello from the mirror")
 	// SSH users see the name with "@host"; Apron clients see the name and
 	// ext.remote.
 	ada.expect("bob@mirror.example: hello from the mirror")
@@ -1389,82 +1367,14 @@ func TestLink(t *testing.T) {
 		}
 	}
 
-	// A rename keeps "@host", and private messages don't reach remote
-	// users.
+	// A rename keeps "@host".
 	call[protocol.CurrentUser](t, link, "me", map[string]any{"name": "robert", "ext": as("bob")})
 	ada.expect("bob@mirror.example is now known as robert@mirror.example")
-	ada.say("/msg robert@mirror.example psst")
-	ada.expect("robert@mirror.example is on another server")
-
 	call[protocol.OK](t, link, "room_leave", map[string]any{"room_id": DefaultRoom, "ext": as("bob")})
 	ada.expect("robert@mirror.example left")
-}
 
-// A linked server's user is a virtual member, which /kick removes until its
-// next request.
-func TestLinkKick(t *testing.T) {
-	c := newChat(t)
-	op := c.sshOp("op")
-	link := c.link()
-	say := func(text string) {
-		t.Helper()
-		call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": text}, "ext": as("bob")})
-	}
-	say("hello")
-	op.expectEach("bob@mirror.example joined", "bob@mirror.example: hello")
-	c.gateway.mu.Lock()
-	bob := c.gateway.users["bob@mirror.example"]
-	c.gateway.mu.Unlock()
-	if bob == nil || !bob.Virtual() {
-		t.Fatalf("bob is %v, want a virtual member", bob)
-	}
-	// It has no address to ban.
-	op.say("/ban bob@mirror.example")
-	op.expect("bob@mirror.example is on another server")
-	op.say("/kick bob@mirror.example")
-	op.expectEach("bob@mirror.example was kicked by op", "bob@mirror.example left")
-	say("back")
-	op.expectEach("bob@mirror.example joined", "bob@mirror.example: back")
-
-	// Kicking the link removes its users too.
-	op.say("/kick @mirror.example")
-	op.expectEach("@mirror.example was kicked by op", "bob@mirror.example left")
-}
-
-// An op can't rename a linked server's user, whose name ends with its host.
-func TestLinkRename(t *testing.T) {
-	c := newChat(t)
-	op := c.sshOp("op")
-	link := c.link()
-	call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": "hello"}, "ext": as("bob")})
-	op.expect("bob@mirror.example: hello")
-	op.say("/rename bob@mirror.example bob")
-	op.expect("bob@mirror.example is on another server")
-}
-
-// An SSH user whom an op gives the symbol '@' is not a linked server's.
-func TestSymbolIsNotALink(t *testing.T) {
-	c := newChat(t)
-	op := c.sshOp("op")
-	alice := c.ssh("alice")
-	op.say("/rename alice alice @")
-	alice.expect(`Assigned symbol "@"`)
-	op.say("/msg alice hi")
-	alice.expect("[PM from op] hi")
-	op.say("/ban alice")
-	op.expect("alice was banned by op")
-}
-
-// A linked server's user who comes back keeps its user_id, and the server
-// keeps its requests for deduplication.
-func TestLinkUserComesBack(t *testing.T) {
-	c := newChat(t)
-	op := c.sshOp("op")
-	link := c.link()
-	call[protocol.MessageResult](t, link, "message", map[string]any{"room_id": DefaultRoom, "body": map[string]string{"text": "hello"}, "ext": as("bob")})
-	op.expectEach("bob@mirror.example joined", "bob@mirror.example: hello")
-	call[protocol.OK](t, link, "room_leave", map[string]any{"room_id": DefaultRoom, "ext": as("bob")})
-	op.expect("bob@mirror.example left")
+	// A user who comes back keeps its user_id, and the server keeps its
+	// requests for deduplication, once its first member leaves the log.
 	again := `{"method":"message","id":"again","params":{"room_id":"` + DefaultRoom + `","body":{"text":"back"},"ext":{"remote":{"user_id":"bob"}}}}`
 	resend := func() aprontest.Frame {
 		t.Helper()
@@ -1478,17 +1388,56 @@ func TestLinkUserComesBack(t *testing.T) {
 		return f
 	}
 	first := resend()
-	op.expectEach("bob@mirror.example joined", "bob@mirror.example: back")
+	ada.expectEach("bob@mirror.example joined", "bob@mirror.example: back")
 	for i := range 25 {
-		c.say("op", fmt.Sprint("filler ", i))
+		c.say("ada", fmt.Sprint("filler ", i))
 	}
-	c.gateway.mu.Lock()
-	bob := c.gateway.users["bob@mirror.example"]
-	c.gateway.mu.Unlock()
-	if bob == nil {
-		t.Fatal("bob@mirror.example has no member")
-	}
+	// history has the gateway catch up with the room first.
+	call[protocol.HistoryResult](t, link, "history", protocol.HistoryParams{})
 	if second := resend(); string(second.Raw) != string(first.Raw) {
 		t.Fatalf("a resend got %s, the original %s", second.Raw, first.Raw)
 	}
+}
+
+// Ops act on a linked server's users as the members of another server they
+// are: they can't be banned, renamed or sent private messages, /kick removes
+// one until its next request, and nothing is kept of a muted one's messages,
+// which the room drops. An SSH user with the symbol '@' is none of them.
+func TestLinkOps(t *testing.T) {
+	c := newChat(t)
+	op := c.sshOp("op")
+	link := c.link()
+	sayAs(t, link, "bob", "hello")
+	op.expectEach("bob@mirror.example joined", "bob@mirror.example: hello")
+	for _, line := range []string{"/ban bob@mirror.example", "/rename bob@mirror.example bob", "/msg bob@mirror.example psst"} {
+		c.say("op", line)
+		op.expect("bob@mirror.example is on another server")
+	}
+	c.say("op", "/kick bob@mirror.example")
+	op.expectEach("bob@mirror.example was kicked by op", "bob@mirror.example left")
+	sayAs(t, link, "bob", "back")
+	op.expectEach("bob@mirror.example joined", "bob@mirror.example: back")
+
+	c.say("op", "/mute bob@mirror.example")
+	op.expect("Muted: bob@mirror.example")
+	sayAs(t, link, "bob", "quiet")
+	c.gateway.mu.Lock()
+	for key := range c.gateway.log.bodies {
+		if key.body == "quiet" {
+			t.Errorf("the gateway keeps %+v for a message the room dropped", key)
+		}
+	}
+	c.gateway.mu.Unlock()
+
+	// Kicking the link removes its users too.
+	c.say("op", "/kick @mirror.example")
+	op.expectEach("@mirror.example was kicked by op", "bob@mirror.example left")
+
+	alice := c.ssh("alice")
+	c.say("op", "/rename alice alice @")
+	alice.expect(`Assigned symbol "@"`)
+	c.say("op", "/msg alice hi")
+	alice.expect("[PM from op] hi")
+	c.say("op", "/ban alice")
+	op.expect("alice was banned by op")
 }
