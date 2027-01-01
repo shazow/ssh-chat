@@ -14,19 +14,19 @@ type apronConn struct {
 	conn   *server.Conn
 	name   string
 	client string
-	remote protocol.User // Who a link's connection asked to be.
+	linked protocol.User // Who a link's connection asked to be.
 }
 
-// remoteUser reports whether the connection is for a linked server's user.
-func (ac *apronConn) remoteUser() bool {
-	r, _ := remote.Of(ac.remote.Ext)
+// isLinkedUser returns whether the connection is for a linked server's user.
+func (ac *apronConn) isLinkedUser() bool {
+	r, _ := remote.Of(ac.linked.Ext)
 	return r.UserID != ""
 }
 
 // at returns "@host" for a linked server's user and for the link itself, or
 // "" for anyone else.
 func (ac *apronConn) at() string {
-	if r, ok := remote.Of(ac.remote.Ext); ok {
+	if r, ok := remote.Of(ac.linked.Ext); ok {
 		return "@" + remote.IDHost(r.Server)
 	}
 	return ""

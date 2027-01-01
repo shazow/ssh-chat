@@ -1188,7 +1188,7 @@ func TestMentions(t *testing.T) {
 	check(record("first"), "first", ginaUser.UserID)
 	check(record("second"), "@"+aliceID+" second", aliceID)
 
-	// A remote author's mentions are as its server writes them.
+	// A linked author's mentions are as its server writes them.
 	link := c.link()
 	sayAs(t, link, "carol", "here")
 	alice.expect("carol@mirror.example: here")
@@ -1281,7 +1281,8 @@ func sayAs(t *testing.T, link *aprontest.Client, user, text string, mentions ...
 // "secret".
 const testMirror = "wss://mirror.example"
 
-// A linked server's users chat with SSH users as remote users.
+// A linked server's users chat with SSH users, as virtual users named
+// name@host.
 func TestLink(t *testing.T) {
 	c := newChat(t)
 	ada := c.ssh("ada")
@@ -1307,7 +1308,7 @@ func TestLink(t *testing.T) {
 		t.Errorf("bob's message is from %+v", m.From)
 	}
 	if r, _ := remote.Of(m.Ext); !r.Equal(remote.Ext{Server: testMirror, UserID: "bob"}) {
-		t.Errorf("bob's message has remote %+v", r)
+		t.Errorf("bob's message has ext.remote %+v", r)
 	}
 
 	ada.say("hi bob")

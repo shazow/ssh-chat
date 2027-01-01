@@ -82,7 +82,7 @@ type Config struct {
 	RoomID  string // room_id of the room, or DefaultRoomID if empty.
 
 	// Links returns the linked server that a link token is for. Its users
-	// join the room as remote users.
+	// join the room as linked users.
 	Links func(ctx context.Context, token string) (mirror string, ok bool)
 
 	// HostKey is the server's SSH host key, which SSH users' user_ids are
@@ -271,7 +271,7 @@ func (g *Gateway) onConnect(ctx context.Context, c *server.Conn) error {
 	}
 	ac := &apronConn{conn: c, name: name, client: "apron local"}
 	if _, ok := remote.Of(u.Ext); ok {
-		ac.remote = u
+		ac.linked = u
 	}
 	user, err := g.admit(ctx, c, ac)
 	if err != nil {
@@ -279,7 +279,7 @@ func (g *Gateway) onConnect(ctx context.Context, c *server.Conn) error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	you, others, err := g.signInLocked(user, !ac.remoteUser())
+	you, others, err := g.signInLocked(user, !ac.isLinkedUser())
 	if err == nil {
 		c.SetIdentity(you)
 		c.Send(others...)
@@ -324,7 +324,7 @@ func (g *Gateway) checkSignIn(addr net.Addr) error {
 // taken, and delivers what the room sends it.
 func (g *Gateway) admit(ctx context.Context, c *server.Conn, ac *apronConn) (*message.User, error) {
 	at := ac.at()
-	if ac.remoteUser() && g.linkUsers(at) >= maxLinkUsers {
+	if ac.isLinkedUser() && g.linkUsers(at) >= maxLinkUsers {
 		return nil, protocol.Denied(fmt.Sprintf("A linked server may have at most %d users in the room", maxLinkUsers))
 	}
 	if at != "" {
@@ -338,7 +338,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, ac *apronConn) (*me
 	}
 	id := sshchat.NewIdentity(ac)
 	user := message.NewUser(id)
-	if ac.remoteUser() {
+	if ac.isLinkedUser() {
 		// It is sent nothing: its link gets the room.
 		user = message.NewVirtualUser(id)
 		user.OnClose = func() { c.CloseWithError(errDisconnected) }
@@ -351,17 +351,17 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, ac *apronConn) (*me
 		// Only the server gives names with '@', so nobody else can take a
 		// linked server's user's name. The link itself is named "@host".
 		var name string
-		if r, _ := remote.Of(ac.remote.Ext); r.UserID != "" {
-			name = cmp.Or(sanitize.Name(ac.remote.Name), sanitize.Name(r.UserID))
+		if r, _ := remote.Of(ac.linked.Ext); r.UserID != "" {
+			name = cmp.Or(sanitize.Name(ac.linked.Name), sanitize.Name(r.UserID))
 		}
 		id.SetName(name + at)
 	case id.ID() == "":
 		id.SetName(g.guestName())
 	}
-	if ac.remote.UserID != "" {
+	if ac.linked.UserID != "" {
 		g.mu.Lock()
-		g.userIDs[user], g.users[ac.remote.UserID] = ac.remote.UserID, user
-		g.exts[user] = ac.remote.Ext
+		g.userIDs[user], g.users[ac.linked.UserID] = ac.linked.UserID, user
+		g.exts[user] = ac.linked.Ext
 		g.mu.Unlock()
 	}
 
@@ -545,7 +545,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 		err = flushErr
 	}
 	// Forget what was kept for a message the room dropped, such as a muted
-	// remote user's.
+	// linked user's.
 	g.mu.Lock()
 	g.syncLocked()
 	for _, m := range posted {
