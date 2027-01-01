@@ -66,6 +66,10 @@ const (
 
 	// maxMentions is how many users a message may mention, as aprond allows.
 	maxMentions = 256
+
+	// maxFrame is how many bytes a frame from a client may have: a message
+	// of the few lines the rate limit allows, with its mentions, fits.
+	maxFrame = 32 << 10
 )
 
 // signInTimeout is how long a client may stay connected without signing in.
@@ -176,6 +180,7 @@ func New(config Config) *Gateway {
 		OnlyRoom:       g.roomID,
 		Browser:        server.BrowserLink(protocol.LinkPage),
 		MaxConnections: maxConnections,
+		ReadLimit:      maxFrame,
 		Links:          config.Links,
 	})
 	g.server.Handle(commandlist.Method, router.ListHandler())

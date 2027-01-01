@@ -932,11 +932,13 @@ func commandList(t *testing.T, c *aprontest.Client) []string {
 	return names
 }
 
-// A client's name and agent are kept only as long as an SSH client's.
-func TestSignInKeptShort(t *testing.T) {
+// A client's input is bounded, and its name and agent are kept only as long
+// as an SSH client's.
+func TestInputBounded(t *testing.T) {
 	c := newChat(t)
 	long := strings.Repeat("a", 10<<10)
-	if _, err := aprontest.Connect(t, c.gateway.server).Auth(within(t), protocol.AuthParams{Scheme: "guest", Name: long, Agent: long}); err != nil {
+	client := aprontest.Connect(t, c.gateway.server)
+	if _, err := client.Auth(within(t), protocol.AuthParams{Scheme: "guest", Name: long, Agent: long}); err != nil {
 		t.Fatal(err)
 	}
 	member, ok := c.host.MemberByID(long[:16])
@@ -946,6 +948,10 @@ func TestSignInKeptShort(t *testing.T) {
 	id := member.Identifier.(*sshchat.Identity)
 	if len(id.Connection.Name()) > 16 || len(id.ClientVersion()) > 64 {
 		t.Errorf("kept a name of %d bytes, and an agent of %d", len(id.Connection.Name()), len(id.ClientVersion()))
+	}
+	client.Call(within(t), "message", protocol.MessageParams{Body: protocol.Body{Text: strings.Repeat("a", maxFrame)}})
+	if _, err := client.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, protocol.ErrClosed) {
+		t.Errorf("the connection stayed open after a frame over the limit: %v", err)
 	}
 }
 
