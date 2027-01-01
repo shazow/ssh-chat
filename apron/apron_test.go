@@ -412,7 +412,7 @@ func TestAddressLimited(t *testing.T) {
 	}
 	for ctx := within(t); ; {
 		c.gateway.mu.Lock()
-		n := len(c.gateway.conns)
+		n := len(c.gateway.addrConns)
 		c.gateway.mu.Unlock()
 		if n == 0 {
 			break
