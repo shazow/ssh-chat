@@ -100,7 +100,7 @@ func (g *Gateway) syncLocked() {
 			referenced[f.From()] = true
 		}
 		if a, ok := m.(*message.AnnounceMsg); ok && !seen {
-			g.classifyLocked(id, a.Body(), members)
+			g.noteMembershipLocked(id, a.Body(), members)
 		}
 	}
 	// Whether a membership record left the log.
@@ -132,7 +132,7 @@ func (g *Gateway) syncLocked() {
 	if (unseen || lost && len(g.log.snapshots) == 0) && len(members) > 0 {
 		snapshot := protocol.Membership{LogID: g.clock.Next(), RoomID: g.roomID}
 		for _, member := range members {
-			snapshot.Members = append(snapshot.Members, protocol.Member{User: g.recordedLocked(member.User), Joined: true})
+			snapshot.Members = append(snapshot.Members, protocol.Member{User: g.authorLocked(member.User), Joined: true})
 		}
 		g.log.snapshots = append(g.log.snapshots, snapshot)
 	}
@@ -169,12 +169,12 @@ func (g *Gateway) syncLocked() {
 			delete(g.users, id)
 		}
 	}
-	g.syncTopicLocked()
+	g.syncRoomLocked()
 }
 
-// classifyLocked records an announcement of a join or a leave as a
+// noteMembershipLocked records an announcement of a join or a leave as a
 // membership.
-func (g *Gateway) classifyLocked(id protocol.LogID, text string, members []*chat.Member) {
+func (g *Gateway) noteMembershipLocked(id protocol.LogID, text string, members []*chat.Member) {
 	var user protocol.User
 	var joined bool
 	if match := reJoined.FindStringSubmatch(text); match != nil {
@@ -214,9 +214,9 @@ func (g *Gateway) recordLocked(m message.Message, id protocol.LogID) (protocol.R
 	}
 	switch m := m.(type) {
 	case message.PublicMsg:
-		return snapshot(g.recordedLocked(m.From()), protocol.Body{Text: m.Body()}, nil)
+		return snapshot(g.authorLocked(m.From()), protocol.Body{Text: m.Body()}, nil)
 	case *message.EmoteMsg:
-		return snapshot(g.recordedLocked(m.From()), protocol.Body{Text: "_" + m.Body() + "_", Format: protocol.Markdown},
+		return snapshot(g.authorLocked(m.From()), protocol.Body{Text: "_" + m.Body() + "_", Format: protocol.Markdown},
 			protocol.Ext{}.With("ssh-chat", map[string]any{"emote": true}))
 	case *message.AnnounceMsg:
 		if membership := g.log.memberships[id]; membership != nil {

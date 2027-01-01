@@ -122,8 +122,8 @@ func New(config Config) *Gateway {
 		Rooms:        g,
 		History:      g,
 		Status:       g,
-		OnConnect:    g.connected,
-		OnDisconnect: g.disconnected,
+		OnConnect:    g.onConnect,
+		OnDisconnect: g.onDisconnect,
 		// Sign-in is as a guest, so any web page may connect.
 		CheckOrigin:    server.AnyOrigin,
 		OnlyRoom:       g.roomID,
@@ -207,14 +207,14 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 	g.mu.Lock()
 	you, others, err := g.signInLocked(user)
 	if err == nil {
-		err = reply.Send(protocol.AuthResult{You: you.CompleteWith(protocol.User{}, published...)}, others...)
+		err = reply.Send(protocol.AuthResult{You: you.CompleteWith(protocol.User{}, completeFields...)}, others...)
 	}
 	g.mu.Unlock()
 	return err
 }
 
-// connected counts a connection against its address's limit.
-func (g *Gateway) connected(_ context.Context, c *server.Conn) error {
+// onConnect counts a connection against its address's limit.
+func (g *Gateway) onConnect(_ context.Context, c *server.Conn) error {
 	key := newAddrKey(c.RemoteAddr())
 	if key == "" {
 		return nil
@@ -255,7 +255,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	cfg.Theme = nil // Text goes out unrendered.
 	user.SetConfig(cfg)
 	if id.ID() == "" {
-		id.SetName(g.guest())
+		id.SetName(g.guestName())
 	}
 
 	// Delivery starts before the join, which sends the history. If the join
@@ -275,7 +275,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	}
 	_, err := g.host.Join(user)
 	if err != nil {
-		id.SetName(g.guest())
+		id.SetName(g.guestName())
 		_, err = g.host.Join(user)
 	}
 	if err != nil {
@@ -295,8 +295,8 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	return user, nil
 }
 
-// guest returns a new guest name.
-func (g *Gateway) guest() string {
+// guestName returns a new guest name.
+func (g *Gateway) guestName() string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.guests++
@@ -312,7 +312,7 @@ func (g *Gateway) signInLocked(user *message.User) (protocol.User, []protocol.Fr
 		return protocol.User{}, nil, errDisconnected
 	}
 	var others []protocol.Frame
-	for _, other := range g.membersLocked() {
+	for _, other := range g.currentUsersLocked() {
 		if other.UserID == you.UserID {
 			continue
 		}
@@ -325,7 +325,7 @@ func (g *Gateway) signInLocked(user *message.User) (protocol.User, []protocol.Fr
 	return you, others, nil
 }
 
-func (g *Gateway) disconnected(c *server.Conn) {
+func (g *Gateway) onDisconnect(c *server.Conn) {
 	if key := newAddrKey(c.RemoteAddr()); key != "" {
 		g.mu.Lock()
 		g.addrConns[key]--
@@ -374,7 +374,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	var posted []message.PublicMsg
 	var err error
 	for _, line := range lines {
-		m := message.NewPublicMsg(g.withNames(protocol.Body{Text: line, Mentions: p.Body.Mentions}), s.user)
+		m := message.NewPublicMsg(g.sshText(protocol.Body{Text: line, Mentions: p.Body.Mentions}), s.user)
 		if !p.ReplyTo.IsZero() && len(posted) == 0 {
 			g.mu.Lock()
 			g.log.replyTo[newMsgKey(m)] = p.ReplyTo
@@ -400,19 +400,20 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	return reply.Send(result)
 }
 
-// run a command line as if the member typed it, and wait for its replies.
-func (g *Gateway) run(ctx context.Context, s *session, line string) error {
+// runCommand runs a command line as if the member typed it, and waits for
+// its replies.
+func (g *Gateway) runCommand(ctx context.Context, s *session, line string) error {
 	if err := checkRate(s, 1); err != nil {
 		return err
 	}
-	if err := g.start(s, line); err != nil {
+	if err := g.startCommand(s, line); err != nil {
 		return err
 	}
 	return g.settle(ctx, s.user)
 }
 
-// start a command line as if the member typed it.
-func (g *Gateway) start(s *session, line string) error {
+// startCommand starts a command line as if the member typed it.
+func (g *Gateway) startCommand(s *session, line string) error {
 	cmd, ok := message.NewPublicMsg(line, s.user).ParseCommand()
 	if !ok {
 		return protocol.InvalidParams("A command starts with /")
@@ -429,7 +430,7 @@ func (g *Gateway) Me(ctx context.Context, c *server.Conn, p protocol.MeParams, r
 		if name == "" {
 			return protocol.InvalidParams("A name needs letters, digits, '.', '_', or '-'")
 		}
-		if err := g.run(ctx, s, "/nick "+name); err != nil {
+		if err := g.runCommand(ctx, s, "/nick "+name); err != nil {
 			return err
 		}
 	}
@@ -437,11 +438,11 @@ func (g *Gateway) Me(ctx context.Context, c *server.Conn, p protocol.MeParams, r
 		away, _, _ := s.user.GetAway()
 		switch {
 		case p.Status.Value == statusAway && !away:
-			if err := g.run(ctx, s, "/away away"); err != nil {
+			if err := g.runCommand(ctx, s, "/away away"); err != nil {
 				return err
 			}
 		case p.Status.Value != statusAway && away:
-			if err := g.run(ctx, s, "/back"); err != nil {
+			if err := g.runCommand(ctx, s, "/back"); err != nil {
 				return err
 			}
 		}
@@ -453,7 +454,7 @@ func (g *Gateway) Me(ctx context.Context, c *server.Conn, p protocol.MeParams, r
 	if !ok {
 		return errDisconnected
 	}
-	return reply.Send(you.CompleteWith(before, published...))
+	return reply.Send(you.CompleteWith(before, completeFields...))
 }
 
 // checkLine refuses a line that is too long, or has control characters,
@@ -476,9 +477,9 @@ func checkRate(s *session, lines int) error {
 	return nil
 }
 
-// withNames returns a body's text with mentions written as names, as SSH
+// sshText returns a body's text with mentions written as names, as SSH
 // users write them.
-func (g *Gateway) withNames(body protocol.Body) string {
+func (g *Gateway) sshText(body protocol.Body) string {
 	mentioned := make(map[string]bool, len(body.Mentions))
 	for _, id := range body.Mentions {
 		mentioned[id] = true
@@ -666,16 +667,16 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *protocol.Log
 		// send any earlier ones first.
 		for _, e := range g.log.entries {
 			if eid, ok := g.msgIDs.Lookup(newMsgKey(e)); ok && eid > *last && eid < id && isDue(user, e) {
-				g.liveLocked(c, e, eid)
+				g.notifyRecordLocked(c, e, eid)
 			}
 		}
-		g.liveLocked(c, m, id)
+		g.notifyRecordLocked(c, m, id)
 		*last = id
 	}
 }
 
-// liveLocked sends a connection the record of a message.
-func (g *Gateway) liveLocked(c *server.Conn, m message.Message, id protocol.LogID) {
+// notifyRecordLocked sends a connection the record of a message.
+func (g *Gateway) notifyRecordLocked(c *server.Conn, m message.Message, id protocol.LogID) {
 	record, ok := g.recordLocked(m, id)
 	switch {
 	case !ok:
