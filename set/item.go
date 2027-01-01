@@ -5,23 +5,23 @@ import "time"
 // Interface for an item storeable in the set
 type Item interface {
 	Key() string
-	Value() interface{}
+	Value() any
 }
 
 type item struct {
 	key   string
-	value interface{}
+	value any
 }
 
 func (item *item) Key() string {
 	return item.key
 }
 
-func (item *item) Value() interface{} {
+func (item *item) Value() any {
 	return item.value
 }
 
-func Itemize(key string, value interface{}) Item {
+func Itemize(key string, value any) Item {
 	return &item{key, value}
 }
 
@@ -31,7 +31,7 @@ func (item StringItem) Key() string {
 	return string(item)
 }
 
-func (item StringItem) Value() interface{} {
+func (item StringItem) Value() any {
 	return true
 }
 
@@ -51,7 +51,7 @@ func (item *ExpiringItem) Expired() bool {
 	return time.Now().After(item.Time)
 }
 
-func (item *ExpiringItem) Value() interface{} {
+func (item *ExpiringItem) Value() any {
 	if item.Expired() {
 		return nil
 	}

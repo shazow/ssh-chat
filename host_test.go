@@ -257,7 +257,7 @@ func TestHostAllowlistCommand(t *testing.T) {
 			}
 			t.Errorf("expected %#v, got %q", expected, actual)
 		}
-		sendCmd := func(cmd string, formatting ...interface{}) {
+		sendCmd := func(cmd string, formatting ...any) {
 			host.HandleMsg(message.ParseInput(fmt.Sprintf(cmd, formatting...), m.User))
 		}
 
