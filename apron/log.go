@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	protocol "github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 
 	"github.com/shazow/ssh-chat/chat"
@@ -28,8 +29,10 @@ type logState struct {
 	// adds when the buffer drops joins and leaves.
 	snapshots []protocol.Membership
 
-	// replyTo has what messages from Apron clients reply to.
+	// replyTo has what messages from Apron clients reply to. bodies has
+	// messages' text as sent, and the users they mention.
 	replyTo map[msgKey]protocol.MessageRef
+	bodies  map[msgKey]protocol.Body
 
 	// known has the members as clients were last told of them. departed
 	// has those who left since, whose leave may not be announced yet.
@@ -48,6 +51,7 @@ func newLogState() *logState {
 	return &logState{
 		memberships: make(map[protocol.LogID]*protocol.Membership),
 		replyTo:     make(map[msgKey]protocol.MessageRef),
+		bodies:      make(map[msgKey]protocol.Body),
 		known:       make(map[*message.User]protocol.User),
 	}
 }
@@ -102,6 +106,9 @@ func (g *Gateway) syncLocked() {
 		if a, ok := m.(*message.AnnounceMsg); ok && !seen {
 			g.noteMembershipLocked(id, a.Body(), members)
 		}
+		if !seen {
+			g.noteMentionsLocked(m)
+		}
 	}
 	// Whether a membership record left the log.
 	lost := false
@@ -141,6 +148,11 @@ func (g *Gateway) syncLocked() {
 			delete(g.log.replyTo, key)
 		}
 	}
+	for key := range g.log.bodies {
+		if id, ok := g.msgIDs.Lookup(key); ok && !present[id] {
+			delete(g.log.bodies, key)
+		}
+	}
 	g.log.entries, g.log.present = entries, present
 
 	known := make(map[*message.User]protocol.User, len(members))
@@ -161,12 +173,17 @@ func (g *Gateway) syncLocked() {
 		g.log.departed = g.log.departed[extra:]
 	}
 	g.log.known = known
-	// Forget user_ids no longer in the room or the log.
+	// Forget user_ids no longer in the room or the log, unless someone who
+	// came back has the same one, such as a linked server's user or an SSH
+	// user with the same key.
 	for user, id := range g.userIDs {
 		if !referenced[user] {
-			g.server.ForgetUser(id)
 			delete(g.userIDs, user)
-			delete(g.users, id)
+			delete(g.exts, user)
+			if g.users[id] == user {
+				g.server.ForgetUser(id)
+				delete(g.users, id)
+			}
 		}
 	}
 	g.syncRoomLocked()
@@ -185,12 +202,12 @@ func (g *Gateway) noteMembershipLocked(id protocol.LogID, text string, members [
 		}
 	} else if match := reLeft.FindStringSubmatch(text); match != nil {
 		for _, u := range g.log.known {
-			if u.Name == match[1] {
+			if sshName(u) == match[1] {
 				user = u
 			}
 		}
 		for i, u := range slices.Backward(g.log.departed) {
-			if user.UserID == "" && u.Name == match[1] {
+			if user.UserID == "" && sshName(u) == match[1] {
 				user = u
 				g.log.departed = slices.Delete(g.log.departed, i, i+1)
 			}
@@ -200,13 +217,46 @@ func (g *Gateway) noteMembershipLocked(id protocol.LogID, text string, members [
 		return
 	}
 	g.log.memberships[id] = &protocol.Membership{LogID: id, RoomID: g.roomID, Members: []protocol.Member{{
-		User: protocol.User{UserID: user.UserID, Name: user.Name}, Joined: joined,
+		User: protocol.User{UserID: user.UserID, Name: user.Name, Ext: user.Ext}, Joined: joined,
 	}}}
+}
+
+// noteMentionsLocked notes which users a message from an SSH user mentions
+// by name, such as @alice or @dora@b.example, for the message's record.
+func (g *Gateway) noteMentionsLocked(m message.Message) {
+	key := newMsgKey(m)
+	if _, ok := g.log.bodies[key]; ok {
+		return
+	}
+	var text string
+	switch m := m.(type) {
+	case message.PublicMsg:
+		text = m.Body()
+	case *message.EmoteMsg:
+		text = m.Body()
+	default:
+		return
+	}
+	var mentioned []string
+	writeMentions(text, func(name string) (string, bool) {
+		if member, ok := g.host.MemberByID(name); ok {
+			if id := g.userIDLocked(member.User); !slices.Contains(mentioned, id) {
+				mentioned = append(mentioned, id)
+			}
+		}
+		return "", false
+	})
+	if len(mentioned) > 0 {
+		g.log.bodies[key] = protocol.Body{Text: text, Mentions: mentioned}
+	}
 }
 
 // recordLocked returns the record of a message in the log.
 func (g *Gateway) recordLocked(m message.Message, id protocol.LogID) (protocol.Record, bool) {
 	snapshot := func(from protocol.User, body protocol.Body, ext protocol.Ext) (protocol.Record, bool) {
+		if r, ok := remote.Of(from.Ext); ok && r.UserID != "" {
+			ext = ext.With(remote.Key, remote.Ext{Server: r.Server, UserID: r.UserID})
+		}
 		return protocol.Record{LogID: id, Message: &protocol.Message{
 			MessageID: id, LogID: id, RoomID: g.roomID, From: from, Body: body,
 			ReplyTo: g.log.replyTo[newMsgKey(m)], Ext: ext,
@@ -214,9 +264,13 @@ func (g *Gateway) recordLocked(m message.Message, id protocol.LogID) (protocol.R
 	}
 	switch m := m.(type) {
 	case message.PublicMsg:
-		return snapshot(g.authorLocked(m.From()), protocol.Body{Text: m.Body()}, nil)
+		body, ok := g.log.bodies[newMsgKey(m)]
+		if !ok {
+			body = protocol.Body{Text: m.Body()}
+		}
+		return snapshot(g.authorLocked(m.From()), body, nil)
 	case *message.EmoteMsg:
-		return snapshot(g.authorLocked(m.From()), protocol.Body{Text: "_" + m.Body() + "_", Format: protocol.Markdown},
+		return snapshot(g.authorLocked(m.From()), protocol.Body{Text: "_" + m.Body() + "_", Format: protocol.Markdown, Mentions: g.log.bodies[newMsgKey(m)].Mentions},
 			protocol.Ext{}.With("ssh-chat", map[string]any{"emote": true}))
 	case *message.AnnounceMsg:
 		if membership := g.log.memberships[id]; membership != nil {

@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	protocol "github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 )
 
@@ -12,7 +13,11 @@ import (
 const maxHistoryPage = 200
 
 func (g *Gateway) roomLocked() protocol.Room {
-	return protocol.Room{RoomID: g.roomID, LogID: g.roomLogID, Description: g.topic}
+	room := protocol.Room{RoomID: g.roomID, LogID: g.roomLogID, Title: g.roomID, Description: g.topic}
+	if len(g.linkServers) > 0 {
+		room.Ext = protocol.Ext{}.With(remote.Key, remote.Ext{Links: g.linkServers})
+	}
+	return room
 }
 
 // roomViewLocked returns the room as room_list and room_update carry it.
@@ -21,14 +26,20 @@ func (g *Gateway) roomViewLocked() protocol.RoomView {
 	return protocol.RoomView{Room: g.roomLocked(), LatestLogID: log.Latest, HistoryLogID: protocol.At(log.Lower)}
 }
 
-// syncRoomLocked gives the room a new record when its topic changed, and
-// sends it to every connection.
+// syncRoomLocked gives the room a new record when its topic or its links
+// changed, and sends it to every connection.
 func (g *Gateway) syncRoomLocked() {
-	topic := g.host.Topic()
-	if topic == g.topic {
+	topic, links := g.host.Topic(), []string{}
+	for _, u := range g.log.known {
+		if r, ok := remote.Of(u.Ext); ok && r.UserID == "" {
+			links = append(links, r.Server)
+		}
+	}
+	slices.Sort(links)
+	if topic == g.topic && slices.Equal(links, g.linkServers) {
 		return
 	}
-	g.topic, g.roomLogID = topic, g.clock.Next()
+	g.topic, g.linkServers, g.roomLogID = topic, links, g.clock.Next()
 	if frame, err := protocol.Encode(protocol.RoomUpdate{Updated: []protocol.RoomView{g.roomViewLocked()}}); err == nil {
 		g.server.Broadcast(frame, nil)
 	}

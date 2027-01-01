@@ -3,6 +3,8 @@ package apron
 import (
 	"net"
 
+	protocol "github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"golang.org/x/crypto/ssh"
 )
@@ -12,6 +14,22 @@ type apronConn struct {
 	conn   *server.Conn
 	name   string
 	client string
+	linked protocol.User // Who a link's connection asked to be.
+}
+
+// isLinkedUser returns whether the connection is for a linked server's user.
+func (ac *apronConn) isLinkedUser() bool {
+	r, _ := remote.Of(ac.linked.Ext)
+	return r.UserID != ""
+}
+
+// atHost returns "@host" for a linked server's user and for the link
+// itself, or "" for anyone else.
+func (ac *apronConn) atHost() string {
+	if r, ok := remote.Of(ac.linked.Ext); ok {
+		return "@" + remote.IDHost(r.Server)
+	}
+	return ""
 }
 
 func (ac *apronConn) PublicKey() ssh.PublicKey { return nil }

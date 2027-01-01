@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	protocol "github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 
@@ -19,7 +20,7 @@ func (g *Gateway) newRouter(registry chat.Commands) *commands.Router {
 	r := &commands.Router{Before: g.checkCommand, Fallback: g.forward, SkipChecks: commands.CheckAll}
 	r.MustAdd(commands.Command{
 		Name:  "help",
-		Forms: []commands.Form{{Help: "List the commands.", Group: commands.GroupAll}},
+		Forms: []commands.Form{{Help: "List the commands.", Group: commandlist.GroupAll}},
 		Run:   g.forward,
 	})
 	var listed []*chat.Command
@@ -34,13 +35,13 @@ func (g *Gateway) newRouter(registry chat.Commands) *commands.Router {
 		form := commands.Form{
 			Hint:  strings.TrimSpace(cmd.PrefixHelp),
 			Help:  cmd.Help,
-			Group: commands.GroupAll,
+			Group: commandlist.GroupAll,
 		}
 		if strings.Contains(cmd.PrefixHelp, "USER") {
-			form.Uses = []string{commands.FieldMentions}
+			form.Uses = []string{commandlist.FieldMentions}
 		}
 		if cmd.Op {
-			form.Group = commands.GroupAdmin
+			form.Group = commandlist.GroupAdmin
 			form.May = g.isOp
 		}
 		if err := r.Add(commands.Command{
@@ -72,10 +73,13 @@ func (g *Gateway) checkCommand(_ context.Context, call *commands.Call) error {
 	if err := checkLine(text); err != nil {
 		return err
 	}
-	if err := checkRate(s, 1); err != nil {
+	if err := checkMentions(call.Params.Body); err != nil {
 		return err
 	}
-	text = g.sshText(protocol.Body{Text: text, Mentions: call.Params.Body.Mentions})
+	if err := g.checkRate(s, 1); err != nil {
+		return err
+	}
+	text = g.sshText(s, protocol.Body{Text: text, Mentions: call.Params.Body.Mentions})
 	call.Data = text
 	_, call.Args, _ = commands.Parse(text)
 	return nil

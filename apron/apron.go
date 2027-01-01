@@ -5,20 +5,24 @@
 package apron
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 
 	protocol "github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
-	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/shazow/rateio"
+	"golang.org/x/crypto/ssh"
 
 	sshchat "github.com/shazow/ssh-chat"
 	"github.com/shazow/ssh-chat/chat/message"
@@ -51,6 +55,17 @@ const (
 	// signInWindow, as each sign-in announces a join.
 	maxSignIns   = 10
 	signInWindow = time.Minute
+
+	// throttleNoticeInterval is how often the room is told that a link is
+	// throttled.
+	throttleNoticeInterval = time.Minute
+
+	// maxLinkUsers is how many users of one linked server may be in the
+	// room.
+	maxLinkUsers = 1000
+
+	// maxMentions is how many users a message may mention, as aprond allows.
+	maxMentions = 256
 )
 
 // errDisconnected is the error of a member's connection once it is closed.
@@ -65,6 +80,14 @@ type Config struct {
 	Auth    *sshchat.Auth
 	Version string // ssh-chat version.
 	RoomID  string // room_id of the room, or DefaultRoomID if empty.
+
+	// Links returns the linked server that a link token is for. Its users
+	// join the room as linked users.
+	Links func(ctx context.Context, token string) (mirror string, ok bool)
+
+	// HostKey is the server's SSH host key, which SSH users' user_ids are
+	// derived from.
+	HostKey ssh.PublicKey
 }
 
 // Gateway is an Apron server for an ssh-chat Host.
@@ -72,24 +95,33 @@ type Gateway struct {
 	host    *sshchat.Host
 	auth    *sshchat.Auth
 	version string
+	hostKey []byte
 	server  *server.Server
 	clock   server.Clock
 	msgIDs  server.MessageIDs[msgKey]
 	roomID  string
 
 	// firstLogID is the log_id where the room's history starts, and
-	// roomLogID that of the room's latest record, which has the topic.
-	firstLogID protocol.LogID
-	roomLogID  protocol.LogID
-	topic      string
+	// roomLogID that of the room's latest record, which has the topic and
+	// the addresses of linked servers in the room.
+	firstLogID  protocol.LogID
+	roomLogID   protocol.LogID
+	topic       string
+	linkServers []string
 
 	mu         sync.Mutex
 	userIDs    map[*message.User]string
 	users      map[string]*message.User
+	exts       map[*message.User]protocol.Ext // Linked servers' users' ext.remote.
 	apronConns map[*message.User]*server.Conn // Apron members.
-	nextID     int
 	guests     int
 	log        *logState
+
+	// A linked server's users share a rate limit, so that one link can't
+	// flood the room. The room is told when a link is throttled, at most
+	// once a throttleNoticeInterval. Both are by "@host" (session.atHost).
+	linkLimits map[string]rateio.Limiter
+	throttled  map[string]time.Time
 
 	// addrConns counts the connections from each address, and addrSignIns
 	// guests' sign-ins since addrSignInsSince, both by newAddrKey.
@@ -106,9 +138,15 @@ func New(config Config) *Gateway {
 		version:    config.Version,
 		userIDs:    make(map[*message.User]string),
 		users:      make(map[string]*message.User),
+		exts:       make(map[*message.User]protocol.Ext),
 		apronConns: make(map[*message.User]*server.Conn),
+		linkLimits: make(map[string]rateio.Limiter),
+		throttled:  make(map[string]time.Time),
 		addrConns:  make(map[string]int),
 		log:        newLogState(),
+	}
+	if config.HostKey != nil {
+		g.hostKey = config.HostKey.Marshal()
 	}
 	g.roomID = config.RoomID
 	if g.roomID == "" {
@@ -135,8 +173,9 @@ func New(config Config) *Gateway {
 		OnlyRoom:       g.roomID,
 		Browser:        server.BrowserLink(protocol.LinkPage),
 		MaxConnections: maxConnections,
+		Links:          config.Links,
 	})
-	g.server.Handle(commands.ListMethod, router.ListHandler())
+	g.server.Handle(commandlist.Method, router.ListHandler())
 	g.mu.Lock()
 	g.syncLocked()
 	g.mu.Unlock()
@@ -164,8 +203,9 @@ func (g *Gateway) Handler() http.Handler {
 
 // session is the Data of a signed in connection.
 type session struct {
-	user  *message.User
-	limit rateio.Limiter
+	user   *message.User
+	limit  rateio.Limiter
+	atHost string // "@host" of a linked server's user, which ends its name.
 }
 
 func (g *Gateway) ServerInfo(context.Context, *server.Conn) protocol.ServerInfo {
@@ -209,7 +249,7 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 	// Reply under g.mu, so that no user notification is sent between the
 	// result and the connection being signed in.
 	g.mu.Lock()
-	you, others, err := g.signInLocked(user)
+	you, others, err := g.signInLocked(user, true)
 	if err == nil {
 		err = reply.Send(protocol.AuthResult{You: you.CompleteWith(protocol.User{}, completeFields...)}, others...)
 	}
@@ -217,9 +257,39 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 	return err
 }
 
-// onConnect counts a connection against its address's limit.
-func (g *Gateway) onConnect(_ context.Context, c *server.Conn) error {
-	key := newAddrKey(c.RemoteAddr())
+// onConnect counts a network connection against its address's limit, and
+// admits a Local one. The server opens one, already signed in, for each link
+// (Config.Links) and for each of its users.
+func (g *Gateway) onConnect(ctx context.Context, c *server.Conn) error {
+	if !c.Local() {
+		return g.checkConnection(c.RemoteAddr())
+	}
+	u := c.Identity()
+	name := u.Name
+	if name == "" {
+		name = u.UserID
+	}
+	ac := &apronConn{conn: c, name: name, client: "apron local"}
+	if _, ok := remote.Of(u.Ext); ok {
+		ac.linked = u
+	}
+	user, err := g.admit(ctx, c, ac)
+	if err != nil {
+		return err // OnDisconnect undoes admit.
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	you, others, err := g.signInLocked(user, !ac.isLinkedUser())
+	if err == nil {
+		c.SetIdentity(you)
+		c.Send(others...)
+	}
+	return err
+}
+
+// checkConnection counts a connection against its address's limit.
+func (g *Gateway) checkConnection(addr net.Addr) error {
+	key := newAddrKey(addr)
 	if key == "" {
 		return nil
 	}
@@ -253,13 +323,46 @@ func (g *Gateway) checkSignIn(addr net.Addr) error {
 // admit joins a connection's user to the room, as a guest if its name is
 // taken, and delivers what the room sends it.
 func (g *Gateway) admit(ctx context.Context, c *server.Conn, ac *apronConn) (*message.User, error) {
+	atHost := ac.atHost()
+	if ac.isLinkedUser() && g.countLinkUsers(atHost) >= maxLinkUsers {
+		return nil, protocol.Denied(fmt.Sprintf("A linked server may have at most %d users in the room", maxLinkUsers))
+	}
+	if atHost != "" {
+		// Each join is announced, so it counts against the link's rate limit.
+		// A new user refused for it is tried again without its name, which
+		// counts again, but in a window over the limit already, which that
+		// doesn't extend.
+		if err := g.checkLinkRate(atHost, 1); err != nil {
+			return nil, err
+		}
+	}
 	id := sshchat.NewIdentity(ac)
 	user := message.NewUser(id)
+	if ac.isLinkedUser() {
+		// It is sent nothing: its link gets the room.
+		user = message.NewVirtualUser(id)
+		user.OnClose = func() { c.CloseWithError(errDisconnected) }
+	}
 	cfg := user.Config()
 	cfg.Theme = nil // Text goes out unrendered.
 	user.SetConfig(cfg)
-	if id.ID() == "" {
+	switch {
+	case atHost != "":
+		// Only the server gives names with '@', so nobody else can take a
+		// linked server's user's name. The link itself is named "@host".
+		var name string
+		if r, _ := remote.Of(ac.linked.Ext); r.UserID != "" {
+			name = cmp.Or(sanitize.Name(ac.linked.Name), sanitize.Name(r.UserID))
+		}
+		id.SetName(name + atHost)
+	case id.ID() == "":
 		id.SetName(g.guestName())
+	}
+	if ac.linked.UserID != "" {
+		g.mu.Lock()
+		g.userIDs[user], g.users[ac.linked.UserID] = ac.linked.UserID, user
+		g.exts[user] = ac.linked.Ext
+		g.mu.Unlock()
 	}
 
 	// Delivery starts before the join, which sends the history. If the join
@@ -267,19 +370,23 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, ac *apronConn) (*me
 	// auth. Once joined, closing the user closes the connection.
 	joined := make(chan bool, 1)
 	delivered := make(chan struct{})
-	go func() {
-		defer close(delivered)
-		g.consume(c, user)
-		if <-joined {
-			c.CloseWithError(errDisconnected)
+	if user.IsVirtual() {
+		close(delivered)
+	} else {
+		go func() {
+			defer close(delivered)
+			g.consume(c, user)
+			if <-joined {
+				c.CloseWithError(errDisconnected)
+			}
+		}()
+		if motd := g.host.Motd(); motd != "" {
+			c.Notify(protocol.Notice(g.roomID, plain(motd)))
 		}
-	}()
-	if motd := g.host.Motd(); motd != "" {
-		c.Notify(protocol.Notice(g.roomID, plain(motd)))
 	}
 	_, err := g.host.Join(user)
 	if err != nil {
-		id.SetName(g.guestName())
+		id.SetName(g.guestName() + atHost)
 		_, err = g.host.Join(user)
 	}
 	if err != nil {
@@ -289,7 +396,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, ac *apronConn) (*me
 		return nil, protocol.Denied("Could not join the chat: " + err.Error())
 	}
 	joined <- true
-	c.SetData(&session{user: user, limit: rateio.NewSimpleLimiter(3, time.Second*3)})
+	c.SetData(&session{user: user, limit: rateio.NewSimpleLimiter(3, time.Second*3), atHost: atHost})
 	g.mu.Lock()
 	g.apronConns[user] = c
 	g.mu.Unlock()
@@ -297,6 +404,20 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, ac *apronConn) (*me
 		return nil, err
 	}
 	return user, nil
+}
+
+// countLinkUsers returns how many users of the link to "@host" atHost are in
+// the room.
+func (g *Gateway) countLinkUsers(atHost string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := 0
+	for user, c := range g.apronConns {
+		if s, _ := c.Data().(*session); user.IsVirtual() && s.atHost == atHost {
+			n++
+		}
+	}
+	return n
 }
 
 // guestName returns a new guest name.
@@ -307,15 +428,18 @@ func (g *Gateway) guestName() string {
 	return fmt.Sprintf("Guest%d", g.guests)
 }
 
-// signInLocked returns the user object of a member who signs in, and user
-// notifications of the others in the room.
-func (g *Gateway) signInLocked(user *message.User) (protocol.User, []protocol.Frame, error) {
+// signInLocked returns the user object of a member who signs in and, if
+// others is set, user notifications of everyone else in the room.
+func (g *Gateway) signInLocked(user *message.User, others bool) (protocol.User, []protocol.Frame, error) {
 	g.syncLocked()
 	you, ok := g.log.known[user]
 	if !ok {
 		return protocol.User{}, nil, errDisconnected
 	}
-	var others []protocol.Frame
+	if !others {
+		return you, nil, nil
+	}
+	var frames []protocol.Frame
 	for _, other := range g.currentUsersLocked() {
 		if other.UserID == you.UserID {
 			continue
@@ -324,9 +448,9 @@ func (g *Gateway) signInLocked(user *message.User) (protocol.User, []protocol.Fr
 		if err != nil {
 			return protocol.User{}, nil, err
 		}
-		others = append(others, frame)
+		frames = append(frames, frame)
 	}
-	return you, others, nil
+	return you, frames, nil
 }
 
 func (g *Gateway) onDisconnect(c *server.Conn) {
@@ -356,34 +480,60 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 		}
 	}
 	s, _ := c.Data().(*session)
-	var lines []string
-	for line := range strings.SplitSeq(strings.ReplaceAll(p.Body.Text, "\r\n", "\n"), "\n") {
-		if line = strings.TrimRight(line, " \t"); line != "" {
-			lines = append(lines, line)
+	var texts []string
+	for text := range strings.SplitSeq(strings.ReplaceAll(p.Body.Text, "\r\n", "\n"), "\n") {
+		if text = strings.TrimRight(text, " \t"); text != "" {
+			texts = append(texts, text)
 		}
 	}
-	if len(lines) == 0 {
+	if len(texts) == 0 {
 		return protocol.InvalidParams("A new message needs text")
+	}
+	if err := checkMentions(p.Body); err != nil {
+		return err
 	}
 	// Check every line before posting any, so that a message is posted whole
 	// or refused.
-	for _, line := range lines {
-		if err := checkLine(line); err != nil {
+	for _, text := range texts {
+		if err := checkLine(text); err != nil {
 			return err
 		}
 	}
-	if err := checkRate(s, len(lines)); err != nil {
+	if err := g.checkRate(s, len(texts)); err != nil {
 		return err
 	}
+	// SSH users see each line with mentions written as names. Its record
+	// keeps the text as sent, with the mentions it shows.
+	lines := make([]string, len(texts))
+	bodies := make([]protocol.Body, len(texts))
+	shown := make(map[string]bool)
+	g.mu.Lock()
+	from := protocol.User{Ext: g.exts[s.user]}
+	for i, text := range texts {
+		line, mentioned := g.sshTextLocked(protocol.Message{From: from, Body: protocol.Body{Text: text, Mentions: p.Body.Mentions}})
+		lines[i], bodies[i] = line, protocol.Body{Text: text, Mentions: mentioned}
+		for _, id := range mentioned {
+			shown[id] = true
+		}
+	}
+	// Mentions of users that the text doesn't show go with the first line.
+	for _, id := range p.Body.Mentions {
+		if !shown[id] && g.users[id] != nil {
+			bodies[0].Mentions = append(bodies[0].Mentions, id)
+			shown[id] = true
+		}
+	}
+	g.mu.Unlock()
 	var posted []message.PublicMsg
 	var err error
-	for _, line := range lines {
-		m := message.NewPublicMsg(g.sshText(protocol.Body{Text: line, Mentions: p.Body.Mentions}), s.user)
+	for i, line := range lines {
+		m := message.NewPublicMsg(line, s.user)
+		g.mu.Lock()
 		if !p.ReplyTo.IsZero() && len(posted) == 0 {
-			g.mu.Lock()
 			g.log.replyTo[newMsgKey(m)] = p.ReplyTo
-			g.mu.Unlock()
 		}
+		g.log.bodies[newMsgKey(m)] = bodies[i]
+		g.mu.Unlock()
 		posted = append(posted, m)
 		g.host.HandleMsg(m)
 	}
@@ -394,6 +544,17 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	if flushErr := g.flush(ctx, s.user); err == nil {
 		err = flushErr
 	}
+	// Forget what was kept for a message the room dropped, such as a muted
+	// linked user's.
+	g.mu.Lock()
+	g.syncLocked()
+	for _, m := range posted {
+		if _, ok := g.msgIDs.Lookup(newMsgKey(m)); !ok {
+			delete(g.log.bodies, newMsgKey(m))
+			delete(g.log.replyTo, newMsgKey(m))
+		}
+	}
+	g.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -404,10 +565,29 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	return reply.Send(result)
 }
 
+// rename renames a member as /nick does, but returns its error, and keeps
+// "@host" at the end of a linked server's user's name.
+func (g *Gateway) rename(ctx context.Context, s *session, name string) error {
+	if err := g.checkRate(s, 1); err != nil {
+		return err
+	}
+	member, ok := g.host.MemberByID(s.user.ID())
+	if !ok {
+		return errDisconnected
+	}
+	old := member.ID()
+	member.SetID(name + s.atHost)
+	if err := g.host.Rename(old, member); err != nil {
+		member.SetID(old)
+		return protocol.InvalidParams(err.Error())
+	}
+	return g.settle(ctx, s.user)
+}
+
 // runCommand runs a command line as if the member typed it, and waits for
 // its replies.
 func (g *Gateway) runCommand(ctx context.Context, s *session, line string) error {
-	if err := checkRate(s, 1); err != nil {
+	if err := g.checkRate(s, 1); err != nil {
 		return err
 	}
 	if err := g.startCommand(s, line); err != nil {
@@ -429,12 +609,12 @@ func (g *Gateway) startCommand(s *session, line string) error {
 func (g *Gateway) Me(ctx context.Context, c *server.Conn, p protocol.MeParams, reply server.Reply[protocol.CurrentUser]) error {
 	s, _ := c.Data().(*session)
 	before := c.Identity()
-	if p.Name.Set && sanitize.Name(p.Name.Value) != s.user.ID() {
+	if p.Name.Set && sanitize.Name(p.Name.Value)+s.atHost != s.user.ID() {
 		name := sanitize.Name(p.Name.Value)
 		if name == "" {
 			return protocol.InvalidParams("A name needs letters, digits, '.', '_', or '-'")
 		}
-		if err := g.runCommand(ctx, s, "/nick "+name); err != nil {
+		if err := g.rename(ctx, s, name); err != nil {
 			return err
 		}
 	}
@@ -473,45 +653,101 @@ func checkLine(line string) error {
 	return nil
 }
 
-// checkRate counts lines against the member's rate limit.
-func checkRate(s *session, lines int) error {
-	if s.limit.Count(lines) != nil {
-		return protocol.RetryAfter("Rate limiting is in effect", 3*time.Second)
+// checkMentions refuses a body that mentions too many users, as each token
+// of its text is looked for among them.
+func checkMentions(body protocol.Body) error {
+	if len(body.Mentions) > maxMentions {
+		return protocol.Denied(fmt.Sprintf("A message mentions at most %d users", maxMentions))
 	}
 	return nil
 }
 
-// sshText returns a body's text with mentions written as names, as SSH
-// users write them.
-func (g *Gateway) sshText(body protocol.Body) string {
-	mentioned := make(map[string]bool, len(body.Mentions))
-	for _, id := range body.Mentions {
-		mentioned[id] = true
+// checkRate counts lines against the member's rate limit, and a linked
+// server's user's against its link's too.
+func (g *Gateway) checkRate(s *session, lines int) error {
+	if s.limit.Count(lines) != nil {
+		return protocol.RetryAfter("Rate limiting is in effect", 3*time.Second)
 	}
+	if s.atHost == "" {
+		return nil
+	}
+	return g.checkLinkRate(s.atHost, lines)
+}
+
+// checkLinkRate counts lines, or joins, against the rate limit of the link to
+// "@host" atHost.
+func (g *Gateway) checkLinkRate(atHost string, n int) error {
+	g.mu.Lock()
+	limit := g.linkLimits[atHost]
+	if limit == nil {
+		// A link carries many people: five members' worth.
+		limit = rateio.NewSimpleLimiter(15, time.Second*3)
+		g.linkLimits[atHost] = limit
+	}
+	err := limit.Count(n)
+	tell := err != nil && time.Since(g.throttled[atHost]) >= throttleNoticeInterval
+	if tell {
+		g.throttled[atHost] = time.Now()
+	}
+	g.mu.Unlock()
+	if err == nil {
+		return nil
+	}
+	host := strings.TrimPrefix(atHost, "@")
+	if tell {
+		g.host.Send(message.NewAnnounceMsg(fmt.Sprintf("Messages from %s are being throttled: it is sending too many.", host)))
+	}
+	return protocol.RetryAfter("Rate limiting is in effect for "+host, 3*time.Second)
+}
+
+// sshText returns the text of a body from a member as SSH users read it.
+func (g *Gateway) sshText(s *session, body protocol.Body) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return writeMentions(body.Text, func(userID string) (string, bool) {
-		if user := g.users[userID]; user != nil && mentioned[userID] {
+	text, _ := g.sshTextLocked(protocol.Message{From: protocol.User{Ext: g.exts[s.user]}, Body: body})
+	return text
+}
+
+// sshTextLocked returns a message's text with mentions written as names, as
+// SSH users write them, and the user_ids it mentions.
+func (g *Gateway) sshTextLocked(m protocol.Message) (string, []string) {
+	var mentioned []string
+	text := writeMentions(m.Body.Text, func(token string) (string, bool) {
+		id, ok := remote.Mentioned(m, token)
+		if !ok {
+			return "", false
+		}
+		if !slices.Contains(mentioned, id) {
+			mentioned = append(mentioned, id)
+		}
+		if user := g.users[id]; user != nil {
 			return user.Name(), true
 		}
 		return "", false
 	})
+	return text, mentioned
 }
 
-// reID matches a whole ID, so that @u1 is not the start of @u10.
-var reID = regexp.MustCompile(`[A-Za-z0-9_.+@:-]+`)
+// reMention matches a mention: @, not after a letter or digit, and a whole
+// ID, so that @u1 does not match the start of @u10, and foo@u1 is not a
+// mention.
+var reMention = regexp.MustCompile(`(?:^|[^A-Za-z0-9])@([A-Za-z0-9_](?:[A-Za-z0-9_.+@:-]*[A-Za-z0-9_])?)`)
 
-// writeMentions replaces each mention of a user_id in text with the name
-// that name returns for it.
-func writeMentions(text string, name func(userID string) (string, bool)) string {
-	return reID.ReplaceAllStringFunc(text, func(token string) string {
-		if userID, ok := strings.CutPrefix(token, "@"); ok {
-			if n, ok := name(userID); ok {
-				return n
-			}
+// writeMentions replaces each mention in text with the name that name
+// returns for its ID.
+func writeMentions(text string, name func(id string) (string, bool)) string {
+	var b strings.Builder
+	last := 0
+	for _, match := range reMention.FindAllStringSubmatchIndex(text, -1) {
+		at, end := match[2]-1, match[3]
+		if n, ok := name(text[at+1 : end]); ok {
+			b.WriteString(text[last:at])
+			b.WriteString(n)
+			last = end
 		}
-		return token
-	})
+	}
+	b.WriteString(text[last:])
+	return b.String()
 }
 
 // barrier marks a place in a member's queue.
@@ -528,6 +764,9 @@ func (b *barrier) To() *message.User { return b.to }
 // ordered. Once a barrier sent the same way arrives, the others most likely
 // have too, and settle waits settleGrace for any stragglers.
 func (g *Gateway) settle(ctx context.Context, user *message.User) error {
+	if user.IsVirtual() {
+		return nil
+	}
 	b := &barrier{to: user, done: make(chan struct{})}
 	g.host.Send(b)
 	select {
@@ -546,6 +785,9 @@ func (g *Gateway) settle(ctx context.Context, user *message.User) error {
 
 // flush waits until what the room has sent a member so far is delivered.
 func (g *Gateway) flush(ctx context.Context, user *message.User) error {
+	if user.IsVirtual() {
+		return nil
+	}
 	b := &barrier{done: make(chan struct{})}
 	if err := user.Send(b); err != nil {
 		return errDisconnected
@@ -568,7 +810,7 @@ func (g *Gateway) flushOthers(ctx context.Context, except *message.User) {
 	g.mu.Lock()
 	others := make(map[*message.User]*server.Conn, len(g.apronConns))
 	for user, conn := range g.apronConns {
-		if user != except {
+		if user != except && !user.IsVirtual() {
 			others[user] = conn
 		}
 	}
@@ -662,7 +904,7 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *protocol.Log
 	case *message.PrivateMsg:
 		from, to := g.userIDLocked(m.From()), g.userIDLocked(m.To())
 		c.Notify(protocol.Message{
-			RoomID: g.roomID, From: protocol.User{UserID: from, Name: m.From().Name()}, Body: protocol.Body{Text: m.Body()},
+			RoomID: g.roomID, From: protocol.User{UserID: from, Name: apronName(m.From().Name(), g.exts[m.From()])}, Body: protocol.Body{Text: m.Body()},
 			Ext: protocol.Ext{}.With("ssh-chat", map[string]any{"private": true, "to": to}),
 		})
 	case message.PublicMsg, *message.EmoteMsg, *message.AnnounceMsg:

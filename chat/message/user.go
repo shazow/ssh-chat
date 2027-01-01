@@ -23,6 +23,7 @@ var ErrUserClosed = errors.New("user closed")
 type User struct {
 	Identifier
 	OnChange func()
+	OnClose  func()
 	Ignored  set.Interface
 	Focused  set.Interface
 	colorIdx int
@@ -54,6 +55,19 @@ func NewUser(identity Identifier) *User {
 	u.setColorIdx(rand.Int())
 
 	return &u
+}
+
+// NewVirtualUser returns a user who is sent nothing, such as a user of a
+// linked server.
+func NewVirtualUser(identity Identifier) *User {
+	u := NewUser(identity)
+	u.msg = nil
+	return u
+}
+
+// IsVirtual returns whether the user was made by NewVirtualUser.
+func (u *User) IsVirtual() bool {
+	return u.msg == nil
 }
 
 func NewUserScreen(identity Identifier, screen io.WriteCloser) *User {
@@ -149,6 +163,9 @@ func (u *User) Close() {
 		}
 		// close(u.msg) TODO: Close?
 		close(u.done)
+		if u.OnClose != nil {
+			u.OnClose()
+		}
 	})
 }
 
@@ -262,6 +279,9 @@ func (u *User) HandleMsg(m Message) error {
 
 // Add message to consume by user
 func (u *User) Send(m Message) error {
+	if u.IsVirtual() {
+		return nil
+	}
 	select {
 	case <-u.done:
 		return ErrUserClosed
