@@ -19,9 +19,9 @@ func (g *Gateway) userIDLocked(user *message.User) string {
 	return id
 }
 
-// published are the fields a complete user object always has, even when
+// completeFields are the fields a complete user object always has, even when
 // empty, such as roles: [] for a member who is not op.
-var published = []string{"name", "roles", "status"}
+var completeFields = []string{"name", "roles", "status"}
 
 // userLocked returns a member's current user object.
 func (g *Gateway) userLocked(user *message.User) protocol.User {
@@ -35,17 +35,17 @@ func (g *Gateway) userLocked(user *message.User) protocol.User {
 	return u
 }
 
-// recordedLocked returns the user object a record keeps of a member.
-func (g *Gateway) recordedLocked(user *message.User) protocol.User {
+// authorLocked returns the user object a record keeps of a member.
+func (g *Gateway) authorLocked(user *message.User) protocol.User {
 	return protocol.User{UserID: g.userIDLocked(user), Name: user.Name()}
 }
 
-// membersLocked returns the room's members as of the last sync.
-func (g *Gateway) membersLocked() []protocol.CurrentUser {
+// currentUsersLocked returns the room's members as of the last sync.
+func (g *Gateway) currentUsersLocked() []protocol.CurrentUser {
 	users := []protocol.CurrentUser{}
 	for _, member := range g.roomMembers() {
 		if u, ok := g.log.known[member.User]; ok {
-			users = append(users, u.CompleteWith(protocol.User{}, published...))
+			users = append(users, u.CompleteWith(protocol.User{}, completeFields...))
 		}
 	}
 	return users

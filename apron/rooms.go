@@ -21,9 +21,9 @@ func (g *Gateway) roomViewLocked() protocol.RoomView {
 	return protocol.RoomView{Room: g.roomLocked(), LatestLogID: log.Latest, HistoryLogID: protocol.At(log.Lower)}
 }
 
-// syncTopicLocked gives the room a new record when its topic changed, and
+// syncRoomLocked gives the room a new record when its topic changed, and
 // sends it to every connection.
-func (g *Gateway) syncTopicLocked() {
+func (g *Gateway) syncRoomLocked() {
 	topic := g.host.Topic()
 	if topic == g.topic {
 		return
@@ -43,7 +43,7 @@ func (g *Gateway) RoomList(_ context.Context, _ *server.Conn, p protocol.RoomLis
 	if p.Filter != protocol.RoomsNotJoined && (p.RoomID != "" || p.ParentRoomID == "") {
 		room := g.roomViewLocked()
 		if p.Members {
-			room.Members = g.membersLocked()
+			room.Members = g.currentUsersLocked()
 			if p.UserID != "" {
 				room.Members = slices.DeleteFunc(room.Members, func(u protocol.CurrentUser) bool { return u.UserID != p.UserID })
 			}
@@ -76,7 +76,7 @@ func (g *Gateway) RoomLeave(ctx context.Context, c *server.Conn, p protocol.Room
 	if !g.host.IsOp(s.user) {
 		return protocol.Denied("Only ops can remove people")
 	}
-	return g.run(ctx, s, "/kick "+target.ID())
+	return g.runCommand(ctx, s, "/kick "+target.ID())
 }
 
 func (g *Gateway) RoomSet(_ context.Context, _ *server.Conn, p protocol.RoomSetParams, _ server.Reply[protocol.RoomSetResult]) error {

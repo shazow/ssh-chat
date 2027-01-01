@@ -16,7 +16,7 @@ import (
 // newRouter returns a Router that lists the commands of ssh-chat's /help,
 // and runs every command line as if typed over SSH, for ssh-chat to check.
 func (g *Gateway) newRouter(registry chat.Commands) *commands.Router {
-	r := &commands.Router{Before: g.before, Fallback: g.forward, SkipChecks: commands.CheckAll}
+	r := &commands.Router{Before: g.checkCommand, Fallback: g.forward, SkipChecks: commands.CheckAll}
 	r.MustAdd(commands.Command{
 		Name:  "help",
 		Forms: []commands.Form{{Help: "List the commands.", Group: commands.GroupAll}},
@@ -61,9 +61,9 @@ func (g *Gateway) isOp(_ context.Context, c *server.Conn, _ string) bool {
 	return ok && g.host.IsOp(s.user)
 }
 
-// before checks a command line as a line of input, and keeps it in the
+// checkCommand checks a command line as a line of input, and keeps it in the
 // call's Data with mentions written as names.
-func (g *Gateway) before(_ context.Context, call *commands.Call) error {
+func (g *Gateway) checkCommand(_ context.Context, call *commands.Call) error {
 	s, _ := call.Conn.Data().(*session)
 	text := strings.TrimSpace(call.Params.Body.Text)
 	if strings.ContainsAny(text, "\r\n") {
@@ -75,7 +75,7 @@ func (g *Gateway) before(_ context.Context, call *commands.Call) error {
 	if err := checkRate(s, 1); err != nil {
 		return err
 	}
-	text = g.withNames(protocol.Body{Text: text, Mentions: call.Params.Body.Mentions})
+	text = g.sshText(protocol.Body{Text: text, Mentions: call.Params.Body.Mentions})
 	call.Data = text
 	_, call.Args, _ = commands.Parse(text)
 	return nil
@@ -85,7 +85,7 @@ func (g *Gateway) before(_ context.Context, call *commands.Call) error {
 func (g *Gateway) forward(ctx context.Context, call *commands.Call) error {
 	s, _ := call.Conn.Data().(*session)
 	line, _ := call.Data.(string)
-	if err := g.start(s, line); err != nil {
+	if err := g.startCommand(s, line); err != nil {
 		return err
 	}
 	// Waiting can take a while, so reply later, and let the connection go on
