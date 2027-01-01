@@ -64,7 +64,7 @@ var logLevels = []log.Level{
 	log.Debug,
 }
 
-func fail(code int, format string, args ...interface{}) {
+func fail(code int, format string, args ...any) {
 	fmt.Fprintf(os.Stderr, format, args...)
 	os.Exit(code)
 }
