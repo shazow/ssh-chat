@@ -324,6 +324,13 @@ func TestChatBothWays(t *testing.T) {
 	if got.From.UserID != live.From.UserID || got.From.Name != "alicia" {
 		t.Fatalf("after rename: %+v", got.From)
 	}
+
+	// An emote is emphasized, and only that. Another user, as alice is at
+	// the rate limit.
+	c.ssh("bob").say("/me ![x](https://tracker.example/x.png) *bold*")
+	if got := expect(t, ada, said("tracker")); got.Body.Text != `_!\[x\](https://tracker.example/x.png) \*bold\*_` {
+		t.Errorf("emote: %q", got.Body.Text)
+	}
 	var ids []protocol.LogID
 	for _, m := range call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{}).Messages {
 		if m.Body.Text == "hello from ssh" {

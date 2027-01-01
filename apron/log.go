@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 
 	protocol "github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
@@ -274,7 +275,8 @@ func (g *Gateway) recordLocked(m message.Message, id protocol.LogID) (protocol.R
 		}
 		return snapshot(g.authorLocked(m.From()), body, nil)
 	case *message.EmoteMsg:
-		return snapshot(g.authorLocked(m.From()), protocol.Body{Text: "_" + m.Body() + "_", Format: protocol.Markdown, Mentions: g.log.bodies[newMsgKey(m)].Mentions},
+		text := "_" + markdownEscaper.Replace(m.Body()) + "_"
+		return snapshot(g.authorLocked(m.From()), protocol.Body{Text: text, Format: protocol.Markdown, Mentions: g.log.bodies[newMsgKey(m)].Mentions},
 			protocol.Ext{}.With("ssh-chat", map[string]any{"emote": true}))
 	case *message.AnnounceMsg:
 		if membership := g.log.memberships[id]; membership != nil {
@@ -284,6 +286,10 @@ func (g *Gateway) recordLocked(m message.Message, id protocol.LogID) (protocol.R
 	}
 	return protocol.Record{}, false
 }
+
+// markdownEscaper escapes what would make an emote's text more than
+// emphasized text in CommonMark, such as a link or an image.
+var markdownEscaper = strings.NewReplacer(`\`, `\\`, "`", "\\`", "*", `\*`, "_", `\_`, "[", `\[`, "]", `\]`, "<", `\<`, ">", `\>`, "~", `\~`)
 
 // logLocked returns the log as of the last sync.
 func (g *Gateway) logLocked() server.Log {
