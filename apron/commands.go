@@ -54,7 +54,7 @@ func (g *Gateway) newRouter(registry chat.Commands) *commands.Router {
 	return r
 }
 
-// isOp reports whether the connection's member is an op, to list op
+// isOp returns whether the connection's member is an op, to list op
 // commands.
 func (g *Gateway) isOp(_ context.Context, c *server.Conn, _ string) bool {
 	s, ok := c.Data().(*session)

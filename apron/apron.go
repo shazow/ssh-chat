@@ -53,6 +53,9 @@ const (
 	signInWindow = time.Minute
 )
 
+// errDisconnected is the error of a member's connection once it is closed.
+var errDisconnected = protocol.Denied("Disconnected from the chat")
+
 // Config of a Gateway.
 type Config struct {
 	Host    *sshchat.Host
@@ -124,7 +127,7 @@ func New(config Config) *Gateway {
 		Status:       g,
 		OnConnect:    g.onConnect,
 		OnDisconnect: g.onDisconnect,
-		// Sign-in is as a guest, so any web page may connect.
+		// Clients aren't tied to servers, and the gateway keeps no cookies.
 		CheckOrigin:    server.AnyOrigin,
 		OnlyRoom:       g.roomID,
 		Browser:        server.BrowserLink(protocol.LinkPage),
@@ -161,8 +164,6 @@ type session struct {
 	user  *message.User
 	limit rateio.Limiter
 }
-
-var errDisconnected = protocol.Denied("Disconnected from the chat")
 
 func (g *Gateway) ServerInfo(context.Context, *server.Conn) protocol.ServerInfo {
 	info := protocol.ServerInfo{
