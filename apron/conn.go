@@ -7,21 +7,21 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// connection is the sshd.Connection of an Apron client.
-type connection struct {
+// apronConn is the sshd.Connection of an Apron client.
+type apronConn struct {
 	conn   *server.Conn
 	name   string
 	client string
 }
 
-func (c *connection) PublicKey() ssh.PublicKey { return nil }
-func (c *connection) Name() string             { return c.name }
-func (c *connection) ClientVersion() []byte    { return []byte(c.client) }
-func (c *connection) Close() error             { c.conn.Close(); return nil }
+func (ac *apronConn) PublicKey() ssh.PublicKey { return nil }
+func (ac *apronConn) Name() string             { return ac.name }
+func (ac *apronConn) ClientVersion() []byte    { return []byte(ac.client) }
+func (ac *apronConn) Close() error             { ac.conn.Close(); return nil }
 
 // RemoteAddr returns the client's address, or 0.0.0.0 if it has none.
-func (c *connection) RemoteAddr() net.Addr {
-	if addr := c.conn.RemoteAddr(); addr != nil {
+func (ac *apronConn) RemoteAddr() net.Addr {
+	if addr := ac.conn.RemoteAddr(); addr != nil {
 		return addr
 	}
 	return &net.TCPAddr{IP: net.IPv4zero}

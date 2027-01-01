@@ -190,14 +190,14 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 	if p.Agent != "" {
 		client += " " + p.Agent
 	}
-	conn := &connection{conn: c, name: p.Name, client: client}
-	if err := g.auth.CheckBans(conn.RemoteAddr(), nil, sanitize.Data(client, 64)); err != nil {
+	ac := &apronConn{conn: c, name: p.Name, client: client}
+	if err := g.auth.CheckBans(ac.RemoteAddr(), nil, sanitize.Data(client, 64)); err != nil {
 		return protocol.Denied("You are banned from this server")
 	}
 	if err := g.checkSignIn(c.RemoteAddr()); err != nil {
 		return err
 	}
-	user, err := g.admit(ctx, c, conn)
+	user, err := g.admit(ctx, c, ac)
 	if err != nil {
 		return err
 	}
@@ -248,8 +248,8 @@ func (g *Gateway) checkSignIn(addr net.Addr) error {
 
 // admit joins a connection's user to the room, as a guest if its name is
 // taken, and delivers what the room sends it.
-func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (*message.User, error) {
-	id := sshchat.NewIdentity(conn)
+func (g *Gateway) admit(ctx context.Context, c *server.Conn, ac *apronConn) (*message.User, error) {
+	id := sshchat.NewIdentity(ac)
 	user := message.NewUser(id)
 	cfg := user.Config()
 	cfg.Theme = nil // Text goes out unrendered.
