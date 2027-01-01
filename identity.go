@@ -19,7 +19,6 @@ type Identity struct {
 	sshd.Connection
 	created time.Time
 
-	// mu guards id and symbol, which a rename changes.
 	mu     sync.RWMutex
 	id     string
 	symbol string // symbol is displayed as a prefix to the name

@@ -19,15 +19,14 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/shazow/rateio"
-	"golang.org/x/crypto/ssh"
 
 	sshchat "github.com/shazow/ssh-chat"
 	"github.com/shazow/ssh-chat/chat/message"
 	"github.com/shazow/ssh-chat/internal/sanitize"
 )
 
-// DefaultRoom is the room_id of the room, unless Config.Room is set.
-const DefaultRoom = "ssh-chat"
+// DefaultRoomID is the room_id of the room, unless Config.RoomID is set.
+const DefaultRoomID = "ssh-chat"
 
 const (
 	// statusAway is the status of a member who is /away.
@@ -54,12 +53,18 @@ const (
 	signInWindow = time.Minute
 )
 
+// errDisconnected is the error of a member's connection once it is closed.
+var errDisconnected = protocol.Denied("Disconnected from the chat")
+
+// errFellBehind is the error of a member's connection closed by consume.
+var errFellBehind = protocol.Denied("Disconnected for falling too far behind the chat")
+
 // Config of a Gateway.
 type Config struct {
 	Host    *sshchat.Host
 	Auth    *sshchat.Auth
 	Version string // ssh-chat version.
-	Room    string // room_id of the room, or DefaultRoom if empty.
+	RoomID  string // room_id of the room, or DefaultRoomID if empty.
 }
 
 // Gateway is an Apron server for an ssh-chat Host.
@@ -69,52 +74,52 @@ type Gateway struct {
 	version string
 	server  *server.Server
 	clock   server.Clock
-	ids     server.MessageIDs[msgKey]
-	room    string
+	msgIDs  server.MessageIDs[msgKey]
+	roomID  string
 
-	// roomCreated is the log_id where the room's history starts, and
+	// firstLogID is the log_id where the room's history starts, and
 	// roomLogID that of the room's latest record, which has the topic.
-	roomCreated protocol.LogID
-	roomLogID   protocol.LogID
-	topic       string
+	firstLogID protocol.LogID
+	roomLogID  protocol.LogID
+	topic      string
 
-	mu      sync.Mutex
-	userIDs map[*message.User]string
-	users   map[string]*message.User
-	members map[*message.User]*server.Conn // Apron members.
-	nextID  int
-	guests  int
-	log     logState
+	mu         sync.Mutex
+	userIDs    map[*message.User]string
+	users      map[string]*message.User
+	apronConns map[*message.User]*server.Conn // Apron members.
+	nextID     int
+	guests     int
+	log        *logState
 
-	// conns counts the connections from each address, and signIns guests'
-	// sign-ins since signInsSince, both by addrKey.
-	conns        map[string]int
-	signIns      map[string]int
-	signInsSince time.Time
+	// addrConns counts the connections from each address, and addrSignIns
+	// guests' sign-ins since addrSignInsSince, both by newAddrKey.
+	addrConns        map[string]int
+	addrSignIns      map[string]int
+	addrSignInsSince time.Time
 }
 
 // New returns a Gateway that joins Apron clients to the host's room.
 func New(config Config) *Gateway {
 	g := &Gateway{
-		host:    config.Host,
-		auth:    config.Auth,
-		version: config.Version,
-		userIDs: make(map[*message.User]string),
-		users:   make(map[string]*message.User),
-		members: make(map[*message.User]*server.Conn),
-		conns:   make(map[string]int),
+		host:       config.Host,
+		auth:       config.Auth,
+		version:    config.Version,
+		userIDs:    make(map[*message.User]string),
+		users:      make(map[string]*message.User),
+		apronConns: make(map[*message.User]*server.Conn),
+		addrConns:  make(map[string]int),
+		log:        newLogState(),
 	}
-	g.room = config.Room
-	if g.room == "" {
-		g.room = DefaultRoom
+	g.roomID = config.RoomID
+	if g.roomID == "" {
+		g.roomID = DefaultRoomID
 	}
-	if !protocol.ValidID(g.room) {
-		panic("apron: Config.Room is not a valid room_id: " + g.room)
+	if !protocol.ValidID(g.roomID) {
+		panic("apron: Config.RoomID is not a valid room_id: " + g.roomID)
 	}
-	g.ids.Clock = &g.clock
+	g.msgIDs.Clock = &g.clock
 	g.roomLogID = g.clock.Next()
-	g.roomCreated, g.topic = g.roomLogID, g.host.Topic()
-	g.log.init()
+	g.firstLogID, g.topic = g.roomLogID, g.host.Topic()
 	router := g.newRouter(g.host.Commands())
 	g.server = server.New(g, server.Config{
 		Messages:     g,
@@ -123,11 +128,11 @@ func New(config Config) *Gateway {
 		Rooms:        g,
 		History:      g,
 		Status:       g,
-		OnConnect:    g.connected,
-		OnDisconnect: g.disconnected,
-		// Sign-in is as a guest, so any web page may connect.
+		OnConnect:    g.onConnect,
+		OnDisconnect: g.onDisconnect,
+		// Clients aren't tied to servers, and the gateway keeps no cookies.
 		CheckOrigin:    server.AnyOrigin,
-		OnlyRoom:       g.room,
+		OnlyRoom:       g.roomID,
 		Browser:        server.BrowserLink(protocol.LinkPage),
 		MaxConnections: maxConnections,
 	})
@@ -163,8 +168,6 @@ type session struct {
 	limit rateio.Limiter
 }
 
-var errDisconnected = protocol.Denied("Disconnected from the chat")
-
 func (g *Gateway) ServerInfo(context.Context, *server.Conn) protocol.ServerInfo {
 	info := protocol.ServerInfo{
 		Auth:  []string{"guest"},
@@ -191,14 +194,14 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 	if p.Agent != "" {
 		client += " " + p.Agent
 	}
-	conn := &connection{conn: c, name: p.Name, client: client}
-	if err := g.auth.CheckBans(conn.RemoteAddr(), nil, sanitize.Data(client, 64)); err != nil {
+	ac := &apronConn{conn: c, name: p.Name, client: client}
+	if err := g.auth.CheckBans(ac.RemoteAddr(), nil, sanitize.Data(client, 64)); err != nil {
 		return protocol.Denied("You are banned from this server")
 	}
 	if err := g.checkSignIn(c.RemoteAddr()); err != nil {
 		return err
 	}
-	user, err := g.admit(ctx, c, conn)
+	user, err := g.admit(ctx, c, ac)
 	if err != nil {
 		return err
 	}
@@ -208,22 +211,22 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 	g.mu.Lock()
 	you, others, err := g.signInLocked(user)
 	if err == nil {
-		err = reply.Send(protocol.AuthResult{You: you.CompleteWith(protocol.User{}, published...)}, others...)
+		err = reply.Send(protocol.AuthResult{You: you.CompleteWith(protocol.User{}, completeFields...)}, others...)
 	}
 	g.mu.Unlock()
 	return err
 }
 
-// connected counts a connection against its address's limit.
-func (g *Gateway) connected(_ context.Context, c *server.Conn) error {
-	key := addrKey(c.RemoteAddr())
+// onConnect counts a connection against its address's limit.
+func (g *Gateway) onConnect(_ context.Context, c *server.Conn) error {
+	key := newAddrKey(c.RemoteAddr())
 	if key == "" {
 		return nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.conns[key]++
-	if g.conns[key] > maxAddrConnections {
+	g.addrConns[key]++
+	if g.addrConns[key] > maxAddrConnections {
 		return protocol.RetryAfter("Too many connections from your address", 30*time.Second)
 	}
 	return nil
@@ -231,32 +234,32 @@ func (g *Gateway) connected(_ context.Context, c *server.Conn) error {
 
 // checkSignIn counts a guest's sign-in against its address's limit.
 func (g *Gateway) checkSignIn(addr net.Addr) error {
-	key := addrKey(addr)
+	key := newAddrKey(addr)
 	if key == "" {
 		return nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if time.Since(g.signInsSince) > signInWindow {
-		g.signIns, g.signInsSince = make(map[string]int), time.Now()
+	if time.Since(g.addrSignInsSince) > signInWindow {
+		g.addrSignIns, g.addrSignInsSince = make(map[string]int), time.Now()
 	}
-	g.signIns[key]++
-	if g.signIns[key] > maxSignIns {
-		return protocol.RetryAfter("Too many sign-ins from your address", time.Until(g.signInsSince.Add(signInWindow)))
+	g.addrSignIns[key]++
+	if g.addrSignIns[key] > maxSignIns {
+		return protocol.RetryAfter("Too many sign-ins from your address", time.Until(g.addrSignInsSince.Add(signInWindow)))
 	}
 	return nil
 }
 
 // admit joins a connection's user to the room, as a guest if its name is
 // taken, and delivers what the room sends it.
-func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (*message.User, error) {
-	id := sshchat.NewIdentity(conn)
+func (g *Gateway) admit(ctx context.Context, c *server.Conn, ac *apronConn) (*message.User, error) {
+	id := sshchat.NewIdentity(ac)
 	user := message.NewUser(id)
 	cfg := user.Config()
 	cfg.Theme = nil // Text goes out unrendered.
 	user.SetConfig(cfg)
 	if id.ID() == "" {
-		id.SetName(g.guest())
+		id.SetName(g.guestName())
 	}
 
 	// Delivery starts before the join, which sends the history. If the join
@@ -272,11 +275,11 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 		}
 	}()
 	if motd := g.host.Motd(); motd != "" {
-		c.Notify(protocol.Notice(g.room, plain(motd)))
+		c.Notify(protocol.Notice(g.roomID, plain(motd)))
 	}
 	_, err := g.host.Join(user)
 	if err != nil {
-		id.SetName(g.guest())
+		id.SetName(g.guestName())
 		_, err = g.host.Join(user)
 	}
 	if err != nil {
@@ -288,7 +291,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	joined <- true
 	c.SetData(&session{user: user, limit: rateio.NewSimpleLimiter(3, time.Second*3)})
 	g.mu.Lock()
-	g.members[user] = c
+	g.apronConns[user] = c
 	g.mu.Unlock()
 	if err := g.settle(ctx, user); err != nil {
 		return nil, err
@@ -296,8 +299,8 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 	return user, nil
 }
 
-// guest returns a new guest name.
-func (g *Gateway) guest() string {
+// guestName returns a new guest name.
+func (g *Gateway) guestName() string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.guests++
@@ -313,7 +316,7 @@ func (g *Gateway) signInLocked(user *message.User) (protocol.User, []protocol.Fr
 		return protocol.User{}, nil, errDisconnected
 	}
 	var others []protocol.Frame
-	for _, other := range g.membersLocked() {
+	for _, other := range g.currentUsersLocked() {
 		if other.UserID == you.UserID {
 			continue
 		}
@@ -326,12 +329,12 @@ func (g *Gateway) signInLocked(user *message.User) (protocol.User, []protocol.Fr
 	return you, others, nil
 }
 
-func (g *Gateway) disconnected(c *server.Conn) {
-	if key := addrKey(c.RemoteAddr()); key != "" {
+func (g *Gateway) onDisconnect(c *server.Conn) {
+	if key := newAddrKey(c.RemoteAddr()); key != "" {
 		g.mu.Lock()
-		g.conns[key]--
-		if g.conns[key] == 0 {
-			delete(g.conns, key)
+		g.addrConns[key]--
+		if g.addrConns[key] == 0 {
+			delete(g.addrConns, key)
 		}
 		g.mu.Unlock()
 	}
@@ -340,7 +343,7 @@ func (g *Gateway) disconnected(c *server.Conn) {
 		return
 	}
 	g.mu.Lock()
-	delete(g.members, s.user)
+	delete(g.apronConns, s.user)
 	g.mu.Unlock()
 	_ = g.host.Leave(s.user)
 	s.user.Close()
@@ -348,7 +351,7 @@ func (g *Gateway) disconnected(c *server.Conn) {
 
 func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.MessageParams, reply server.Reply[protocol.MessageResult]) error {
 	if !p.ReplyTo.IsZero() {
-		if _, ok := g.ids.Key(p.ReplyTo.MessageID); !ok {
+		if _, ok := g.msgIDs.Key(p.ReplyTo.MessageID); !ok {
 			return protocol.InvalidParams("reply_to names no recent message")
 		}
 	}
@@ -375,10 +378,10 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	var posted []message.PublicMsg
 	var err error
 	for _, line := range lines {
-		m := message.NewPublicMsg(g.withNames(protocol.Body{Text: line, Mentions: p.Body.Mentions}), s.user)
+		m := message.NewPublicMsg(g.sshText(protocol.Body{Text: line, Mentions: p.Body.Mentions}), s.user)
 		if !p.ReplyTo.IsZero() && len(posted) == 0 {
 			g.mu.Lock()
-			g.log.replyTo[keyOf(m)] = p.ReplyTo
+			g.log.replyTo[newMsgKey(m)] = p.ReplyTo
 			g.mu.Unlock()
 		}
 		posted = append(posted, m)
@@ -396,24 +399,25 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	}
 	var result protocol.MessageResult
 	if len(posted) > 0 {
-		result.MessageID, _ = g.ids.Lookup(keyOf(posted[0]))
+		result.MessageID, _ = g.msgIDs.Lookup(newMsgKey(posted[0]))
 	}
 	return reply.Send(result)
 }
 
-// run a command line as if the member typed it, and wait for its replies.
-func (g *Gateway) run(ctx context.Context, s *session, line string) error {
+// runCommand runs a command line as if the member typed it, and waits for
+// its replies.
+func (g *Gateway) runCommand(ctx context.Context, s *session, line string) error {
 	if err := checkRate(s, 1); err != nil {
 		return err
 	}
-	if err := g.start(s, line); err != nil {
+	if err := g.startCommand(s, line); err != nil {
 		return err
 	}
 	return g.settle(ctx, s.user)
 }
 
-// start a command line as if the member typed it.
-func (g *Gateway) start(s *session, line string) error {
+// startCommand starts a command line as if the member typed it.
+func (g *Gateway) startCommand(s *session, line string) error {
 	cmd, ok := message.NewPublicMsg(line, s.user).ParseCommand()
 	if !ok {
 		return protocol.InvalidParams("A command starts with /")
@@ -430,7 +434,7 @@ func (g *Gateway) Me(ctx context.Context, c *server.Conn, p protocol.MeParams, r
 		if name == "" {
 			return protocol.InvalidParams("A name needs letters, digits, '.', '_', or '-'")
 		}
-		if err := g.run(ctx, s, "/nick "+name); err != nil {
+		if err := g.runCommand(ctx, s, "/nick "+name); err != nil {
 			return err
 		}
 	}
@@ -438,11 +442,11 @@ func (g *Gateway) Me(ctx context.Context, c *server.Conn, p protocol.MeParams, r
 		away, _, _ := s.user.GetAway()
 		switch {
 		case p.Status.Value == statusAway && !away:
-			if err := g.run(ctx, s, "/away away"); err != nil {
+			if err := g.runCommand(ctx, s, "/away away"); err != nil {
 				return err
 			}
 		case p.Status.Value != statusAway && away:
-			if err := g.run(ctx, s, "/back"); err != nil {
+			if err := g.runCommand(ctx, s, "/back"); err != nil {
 				return err
 			}
 		}
@@ -454,7 +458,7 @@ func (g *Gateway) Me(ctx context.Context, c *server.Conn, p protocol.MeParams, r
 	if !ok {
 		return errDisconnected
 	}
-	return reply.Send(you.CompleteWith(before, published...))
+	return reply.Send(you.CompleteWith(before, completeFields...))
 }
 
 // checkLine refuses a line that is too long, or has control characters,
@@ -477,9 +481,9 @@ func checkRate(s *session, lines int) error {
 	return nil
 }
 
-// withNames returns a body's text with mentions written as names, as SSH
+// sshText returns a body's text with mentions written as names, as SSH
 // users write them.
-func (g *Gateway) withNames(body protocol.Body) string {
+func (g *Gateway) sshText(body protocol.Body) string {
 	mentioned := make(map[string]bool, len(body.Mentions))
 	for _, id := range body.Mentions {
 		mentioned[id] = true
@@ -494,13 +498,13 @@ func (g *Gateway) withNames(body protocol.Body) string {
 	})
 }
 
-// idRE matches a whole ID, so that @u1 is not the start of @u10.
-var idRE = regexp.MustCompile(`[A-Za-z0-9_.+@:-]+`)
+// reID matches a whole ID, so that @u1 is not the start of @u10.
+var reID = regexp.MustCompile(`[A-Za-z0-9_.+@:-]+`)
 
 // writeMentions replaces each mention of a user_id in text with the name
 // that name returns for it.
 func writeMentions(text string, name func(userID string) (string, bool)) string {
-	return idRE.ReplaceAllStringFunc(text, func(token string) string {
+	return reID.ReplaceAllStringFunc(text, func(token string) string {
 		if userID, ok := strings.CutPrefix(token, "@"); ok {
 			if n, ok := name(userID); ok {
 				return n
@@ -562,8 +566,8 @@ func (g *Gateway) flushOthers(ctx context.Context, except *message.User) {
 		conn *server.Conn
 	}
 	g.mu.Lock()
-	others := make(map[*message.User]*server.Conn, len(g.members))
-	for user, conn := range g.members {
+	others := make(map[*message.User]*server.Conn, len(g.apronConns))
+	for user, conn := range g.apronConns {
 		if user != except {
 			others[user] = conn
 		}
@@ -589,10 +593,12 @@ func (g *Gateway) flushOthers(ctx context.Context, except *message.User) {
 // consume delivers what the room sends a member until it is closed. It
 // queues each message right away so the room never waits on deliver, as
 // deliver takes g.mu and the holder of g.mu may be waiting on the room. A
-// member too far behind is closed at once, even while deliver waits.
+// member half way to maxQueued behind is told, once until deliver takes the
+// queue, and one too far behind is closed at once, even while deliver waits.
 func (g *Gateway) consume(c *server.Conn, user *message.User) {
 	var mu sync.Mutex
 	var queue []message.Message
+	var warned bool
 	ready := make(chan struct{}, 1)
 	closed := make(chan struct{})
 	go func() {
@@ -601,11 +607,16 @@ func (g *Gateway) consume(c *server.Conn, user *message.User) {
 			if len(queue) >= maxQueued {
 				mu.Unlock()
 				user.Close()
-				c.CloseWithError(errDisconnected)
+				c.CloseWithError(errFellBehind)
 				return
 			}
 			queue = append(queue, m)
+			warn := !warned && len(queue) > maxQueued/2
+			warned = warned || warn
 			mu.Unlock()
+			if warn {
+				c.Notify(protocol.Notice(g.roomID, "You are falling behind the chat: messages may arrive late."))
+			}
 			select {
 			case ready <- struct{}{}:
 			default:
@@ -622,7 +633,7 @@ func (g *Gateway) consume(c *server.Conn, user *message.User) {
 		}
 		mu.Lock()
 		next := queue
-		queue = nil
+		queue, warned = nil, false
 		mu.Unlock()
 		for _, m := range next {
 			select {
@@ -647,36 +658,36 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *protocol.Log
 	defer g.mu.Unlock()
 	switch m := m.(type) {
 	case *message.SystemMsg:
-		c.Notify(protocol.Notice(g.room, plain(m.Body())))
+		c.Notify(protocol.Notice(g.roomID, plain(m.Body())))
 	case *message.PrivateMsg:
 		from, to := g.userIDLocked(m.From()), g.userIDLocked(m.To())
 		c.Notify(protocol.Message{
-			RoomID: g.room, From: protocol.User{UserID: from, Name: m.From().Name()}, Body: protocol.Body{Text: m.Body()},
+			RoomID: g.roomID, From: protocol.User{UserID: from, Name: m.From().Name()}, Body: protocol.Body{Text: m.Body()},
 			Ext: protocol.Ext{}.With("ssh-chat", map[string]any{"private": true, "to": to}),
 		})
 	case message.PublicMsg, *message.EmoteMsg, *message.AnnounceMsg:
-		if id, ok := g.ids.Lookup(keyOf(m)); !ok || !g.log.present[id] {
+		if id, ok := g.msgIDs.Lookup(newMsgKey(m)); !ok || !g.log.present[id] {
 			g.syncLocked()
 		}
 		// A muted member's own message is not in the history.
-		id := g.ids.ID(keyOf(m), m.Timestamp())
+		id := g.msgIDs.ID(newMsgKey(m), m.Timestamp())
 		if id <= *last {
 			return // Delivered already.
 		}
 		// Two messages posted at once can arrive out of history order, so
 		// send any earlier ones first.
 		for _, e := range g.log.entries {
-			if eid, ok := g.ids.Lookup(keyOf(e)); ok && eid > *last && eid < id && due(user, e) {
-				g.liveLocked(c, e, eid)
+			if eid, ok := g.msgIDs.Lookup(newMsgKey(e)); ok && eid > *last && eid < id && isDue(user, e) {
+				g.notifyRecordLocked(c, e, eid)
 			}
 		}
-		g.liveLocked(c, m, id)
+		g.notifyRecordLocked(c, m, id)
 		*last = id
 	}
 }
 
-// liveLocked sends a connection the record of a message.
-func (g *Gateway) liveLocked(c *server.Conn, m message.Message, id protocol.LogID) {
+// notifyRecordLocked sends a connection the record of a message.
+func (g *Gateway) notifyRecordLocked(c *server.Conn, m message.Message, id protocol.LogID) {
 	record, ok := g.recordLocked(m, id)
 	switch {
 	case !ok:
@@ -687,9 +698,9 @@ func (g *Gateway) liveLocked(c *server.Conn, m message.Message, id protocol.LogI
 	}
 }
 
-// due returns whether the room sends a message to a member, as
+// isDue returns whether the room sends a message to a member, as
 // Room.HandleMsg decides.
-func due(user *message.User, m message.Message) bool {
+func isDue(user *message.User, m message.Message) bool {
 	if f, ok := m.(message.MessageFrom); ok && user.Ignored.In(f.From().ID()) {
 		return false
 	}
@@ -702,38 +713,4 @@ func due(user *message.User, m message.Message) bool {
 // plain turns ssh-chat's terminal line breaks into newlines.
 func plain(text string) string {
 	return strings.TrimSpace(strings.ReplaceAll(text, message.Newline, "\n"))
-}
-
-// addrKey returns what a client's address counts against limits as: its IP,
-// or for IPv6 its /64, which one client may have all of. Only a WebSocket
-// client has an address; for any other it returns "".
-func addrKey(addr net.Addr) string {
-	if addr == nil {
-		return ""
-	}
-	host, _, _ := net.SplitHostPort(addr.String())
-	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
-		return ip.Mask(net.CIDRMask(64, 128)).String()
-	}
-	return host
-}
-
-// connection is the sshd.Connection of an Apron client.
-type connection struct {
-	conn   *server.Conn
-	name   string
-	client string
-}
-
-func (c *connection) PublicKey() ssh.PublicKey { return nil }
-func (c *connection) Name() string             { return c.name }
-func (c *connection) ClientVersion() []byte    { return []byte(c.client) }
-func (c *connection) Close() error             { c.conn.Close(); return nil }
-
-// RemoteAddr returns the client's address, or 0.0.0.0 if it has none.
-func (c *connection) RemoteAddr() net.Addr {
-	if addr := c.conn.RemoteAddr(); addr != nil {
-		return addr
-	}
-	return &net.TCPAddr{IP: net.IPv4zero}
 }

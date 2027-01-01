@@ -2,63 +2,17 @@ package apron
 
 import (
 	"context"
-	"fmt"
 	"slices"
 
 	protocol "github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
-
-	"github.com/shazow/ssh-chat/chat/message"
 )
 
-// historyLimit is the most records in a history page.
-const historyLimit = 200
-
-// userIDLocked returns a user's user_id, giving a new one to a new user.
-func (g *Gateway) userIDLocked(user *message.User) string {
-	if id, ok := g.userIDs[user]; ok {
-		return id
-	}
-	g.nextID++
-	id := fmt.Sprintf("u%d", g.nextID)
-	g.userIDs[user], g.users[id] = id, user
-	return id
-}
-
-// published are the fields a complete user object always has, even when
-// empty, such as roles: [] for a member who is not op.
-var published = []string{"name", "roles", "status"}
-
-// userLocked returns a member's current user object.
-func (g *Gateway) userLocked(user *message.User) protocol.User {
-	u := protocol.User{UserID: g.userIDLocked(user), Name: user.Name(), Status: protocol.StatusOnline}
-	if away, _, _ := user.GetAway(); away {
-		u.Status = statusAway
-	}
-	if member, ok := g.host.Member(user); ok && member.IsOp() {
-		u.Roles = []string{"op"}
-	}
-	return u
-}
-
-// recordedLocked returns the user object a record keeps of a member.
-func (g *Gateway) recordedLocked(user *message.User) protocol.User {
-	return protocol.User{UserID: g.userIDLocked(user), Name: user.Name()}
-}
-
-// membersLocked returns the room's members as of the last sync.
-func (g *Gateway) membersLocked() []protocol.CurrentUser {
-	users := []protocol.CurrentUser{}
-	for _, member := range g.roomMembers() {
-		if u, ok := g.log.known[member.User]; ok {
-			users = append(users, u.CompleteWith(protocol.User{}, published...))
-		}
-	}
-	return users
-}
+// maxHistoryPage is the most records in a history page.
+const maxHistoryPage = 200
 
 func (g *Gateway) roomLocked() protocol.Room {
-	return protocol.Room{RoomID: g.room, LogID: g.roomLogID, Description: g.topic}
+	return protocol.Room{RoomID: g.roomID, LogID: g.roomLogID, Description: g.topic}
 }
 
 // roomViewLocked returns the room as room_list and room_update carry it.
@@ -67,9 +21,9 @@ func (g *Gateway) roomViewLocked() protocol.RoomView {
 	return protocol.RoomView{Room: g.roomLocked(), LatestLogID: log.Latest, HistoryLogID: protocol.At(log.Lower)}
 }
 
-// syncTopicLocked gives the room a new record when its topic changed, and
+// syncRoomLocked gives the room a new record when its topic changed, and
 // sends it to every connection.
-func (g *Gateway) syncTopicLocked() {
+func (g *Gateway) syncRoomLocked() {
 	topic := g.host.Topic()
 	if topic == g.topic {
 		return
@@ -89,7 +43,7 @@ func (g *Gateway) RoomList(_ context.Context, _ *server.Conn, p protocol.RoomLis
 	if p.Filter != protocol.RoomsNotJoined && (p.RoomID != "" || p.ParentRoomID == "") {
 		room := g.roomViewLocked()
 		if p.Members {
-			room.Members = g.membersLocked()
+			room.Members = g.currentUsersLocked()
 			if p.UserID != "" {
 				room.Members = slices.DeleteFunc(room.Members, func(u protocol.CurrentUser) bool { return u.UserID != p.UserID })
 			}
@@ -107,7 +61,7 @@ func (g *Gateway) RoomJoin(_ context.Context, _ *server.Conn, p protocol.RoomJoi
 	return nil
 }
 
-// RoomLeave of another user is /kick.
+// RoomLeave kicks another user, as /kick does.
 func (g *Gateway) RoomLeave(ctx context.Context, c *server.Conn, p protocol.RoomLeaveParams, _ server.Reply[protocol.OK]) error {
 	s, _ := c.Data().(*session)
 	if p.UserID == "" || p.UserID == c.UserID() {
@@ -122,7 +76,7 @@ func (g *Gateway) RoomLeave(ctx context.Context, c *server.Conn, p protocol.Room
 	if !g.host.IsOp(s.user) {
 		return protocol.Denied("Only ops can remove people")
 	}
-	return g.run(ctx, s, "/kick "+target.ID())
+	return g.runCommand(ctx, s, "/kick "+target.ID())
 }
 
 func (g *Gateway) RoomSet(_ context.Context, _ *server.Conn, p protocol.RoomSetParams, _ server.Reply[protocol.RoomSetResult]) error {
@@ -136,7 +90,7 @@ func (g *Gateway) History(_ context.Context, _ *server.Conn, p protocol.HistoryP
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.syncLocked()
-	return reply.Send(server.Page(g.logLocked(), p, historyLimit))
+	return reply.Send(server.Page(g.logLocked(), p, maxHistoryPage))
 }
 
 // Status changes nothing: ssh-chat has no notifications to mute.
