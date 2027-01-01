@@ -56,7 +56,7 @@ func (b apronBind) open() (net.Listener, error) {
 			host = "localhost"
 		}
 		host = net.JoinHostPort(host, port)
-		printApron("ws://"+host+"/", "http://"+host+"/")
+		printApronAddress("ws://"+host+"/", "http://"+host+"/")
 		return l, nil
 	}
 	cache, err := os.UserCacheDir()
@@ -69,12 +69,13 @@ func (b apronBind) open() (net.Listener, error) {
 		HostPolicy: autocert.HostWhitelist(b.domain),
 		Cache:      autocert.DirCache(filepath.Join(cache, "ssh-chat", "autocert")),
 	}
-	printApron("wss://"+b.domain+"/", "https://"+b.domain+"/")
+	printApronAddress("wss://"+b.domain+"/", "https://"+b.domain+"/")
 	return tls.NewListener(l, m.TLSConfig()), nil
 }
 
-// printApron prints the address for apron.chat clients, and for browsers.
-func printApron(address, web string) {
+// printApronAddress prints the address for apron.chat clients, and for
+// browsers.
+func printApronAddress(address, web string) {
 	fmt.Printf("Listening for apron.chat on %s\n", address)
 	fmt.Printf("Serving %s with a redirect to %s\n", web, protocol.Link{Server: address}.URL(protocol.LinkPage))
 }
