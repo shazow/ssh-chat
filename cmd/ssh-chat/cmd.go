@@ -16,6 +16,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	flags "github.com/jessevdk/go-flags"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/net/netutil"
 
 	sshchat "github.com/shazow/ssh-chat"
 	"github.com/shazow/ssh-chat/apron"
@@ -231,9 +232,13 @@ func main() {
 			fail(11, "Failed to listen for apron.chat on socket: %v\n", err)
 		}
 		printApronInvites(links, address, bind.roomID())
-		server := &http.Server{Handler: gateway.Handler(), ReadHeaderTimeout: 10 * time.Second}
+		// WebSockets are hijacked, which clears the timeouts.
+		server := &http.Server{Handler: gateway.Handler(), ReadTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 		go func() {
-			fmt.Fprintln(os.Stderr, server.Serve(apronListener))
+			// The gateway takes at most 1000 WebSockets; the rest are for
+			// requests on their way to it. Past that, wait rather than run
+			// out of file descriptors.
+			fmt.Fprintln(os.Stderr, server.Serve(netutil.LimitListener(apronListener, 1200)))
 		}()
 	}
 
