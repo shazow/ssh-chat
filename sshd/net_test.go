@@ -3,7 +3,10 @@ package sshd
 import (
 	"bytes"
 	"io"
+	"net"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestServerInit(t *testing.T) {
@@ -85,5 +88,40 @@ func TestServeTerminals(t *testing.T) {
 
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// flakyListener fails its first Accept, as when the process is out of file
+// descriptors, and is closed after that.
+type flakyListener struct {
+	net.Listener
+	accepts int
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	l.accepts++
+	if l.accepts == 1 {
+		return nil, &net.OpError{Op: "accept", Net: "tcp", Err: syscall.EMFILE}
+	}
+	return nil, net.ErrClosed
+}
+
+func (l *flakyListener) Close() error { return nil }
+
+func TestServeRetriesAccept(t *testing.T) {
+	l := &flakyListener{}
+	s := &SSHListener{Listener: l}
+	done := make(chan struct{})
+	go func() {
+		s.Serve()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Serve did not return once the listener closed")
+	}
+	if l.accepts != 2 {
+		t.Errorf("Accept called %d times; expected 2", l.accepts)
 	}
 }
