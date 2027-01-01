@@ -3,12 +3,15 @@ package main
 import (
 	"crypto/tls"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	protocol "github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/shazow/ssh-chat/apron"
 	"golang.org/x/crypto/acme/autocert"
 )
@@ -44,11 +47,12 @@ func (b apronBind) roomID() string {
 	return apron.DefaultRoomID
 }
 
-// open listens, with TLS from Let's Encrypt for a domain, and prints where.
-func (b apronBind) open() (net.Listener, error) {
+// open listens, with TLS from Let's Encrypt for a domain, prints where, and
+// returns the address for apron.chat clients.
+func (b apronBind) open() (net.Listener, string, error) {
 	l, err := net.Listen("tcp", b.listen)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if b.domain == "" {
 		host, port, _ := net.SplitHostPort(l.Addr().String())
@@ -57,12 +61,12 @@ func (b apronBind) open() (net.Listener, error) {
 		}
 		host = net.JoinHostPort(host, port)
 		printApronAddress("ws://"+host+"/", "http://"+host+"/")
-		return l, nil
+		return l, "ws://" + host + "/", nil
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		l.Close()
-		return nil, fmt.Errorf("no directory to cache certificates in: %w", err)
+		return nil, "", fmt.Errorf("no directory to cache certificates in: %w", err)
 	}
 	m := &autocert.Manager{
 		Prompt:     autocert.AcceptTOS,
@@ -70,7 +74,15 @@ func (b apronBind) open() (net.Listener, error) {
 		Cache:      autocert.DirCache(filepath.Join(cache, "ssh-chat", "autocert")),
 	}
 	printApronAddress("wss://"+b.domain+"/", "https://"+b.domain+"/")
-	return tls.NewListener(l, m.TLSConfig()), nil
+	return tls.NewListener(l, m.TLSConfig()), "wss://" + b.domain + "/", nil
+}
+
+// printLinks prints the invite for each linked server.
+func printLinks(links remote.Tokens, address, room string) {
+	for _, token := range slices.Sorted(maps.Keys(links)) {
+		invite := protocol.Link{Server: address, Room: room, Token: token}.URL(protocol.LinkPage)
+		fmt.Printf("Share with %s: /remote connect `%s`\n", links[token], invite)
+	}
 }
 
 // printApronAddress prints the address for apron.chat clients, and for

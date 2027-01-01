@@ -32,6 +32,7 @@ type User struct {
 
 	screen    io.WriteCloser
 	closeOnce sync.Once
+	onClose   func() // Set by NewVirtualUser.
 
 	mu         sync.Mutex
 	config     UserConfig
@@ -54,6 +55,20 @@ func NewUser(identity Identifier) *User {
 	u.setColorIdx(rand.Int())
 
 	return &u
+}
+
+// NewVirtualUser returns a user who is sent nothing, such as a user of a
+// linked server. onClose runs once it is closed.
+func NewVirtualUser(identity Identifier, onClose func()) *User {
+	u := NewUser(identity)
+	u.msg = nil
+	u.onClose = onClose
+	return u
+}
+
+// Virtual reports whether the user was made by NewVirtualUser.
+func (u *User) Virtual() bool {
+	return u.msg == nil
 }
 
 func NewUserScreen(identity Identifier, screen io.WriteCloser) *User {
@@ -149,6 +164,9 @@ func (u *User) Close() {
 		}
 		// close(u.msg) TODO: Close?
 		close(u.done)
+		if u.onClose != nil {
+			u.onClose()
+		}
 	})
 }
 
@@ -262,6 +280,9 @@ func (u *User) HandleMsg(m Message) error {
 
 // Add message to consume by user
 func (u *User) Send(m Message) error {
+	if u.Virtual() {
+		return nil
+	}
 	select {
 	case <-u.done:
 		return ErrUserClosed
