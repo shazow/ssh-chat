@@ -1216,6 +1216,21 @@ func TestMentions(t *testing.T) {
 	}
 }
 
+// A command's mentions are written as IDs: a name has any symbol an op gave,
+// which can be another member's name.
+func TestCommandMentions(t *testing.T) {
+	c := newChat(t)
+	op := c.sshOp("op")
+	alice := c.ssh("alice")
+	c.ssh("mod")
+	op.say("/rename alice alice mod")
+	alice.expect(`Assigned symbol "mod"`)
+	ada, _ := c.signIn("ada")
+	aliceID := c.userID("alice")
+	call[protocol.CommandResult](t, ada, "command", protocol.CommandParams{Body: protocol.Body{Text: "/msg @" + aliceID + " psst", Mentions: []string{aliceID}}})
+	alice.expect("[PM from ada] psst")
+}
+
 // Any web page may connect, and a browser at the root goes to the link page.
 func TestHandler(t *testing.T) {
 	c := newChat(t)
