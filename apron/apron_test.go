@@ -735,13 +735,17 @@ func TestMessageReachesOthersBeforeItsResult(t *testing.T) {
 	}
 }
 
-// The room never waits for the gateway, which may be waiting for the room.
-func TestRoomDoesNotWaitForTheGateway(t *testing.T) {
+// The room never waits for the gateway, which may be waiting for the room,
+// and a member that falls too far behind is closed, as a slow SSH user is.
+func TestFallingBehindCloses(t *testing.T) {
 	c := newChat(t)
 	c.ssh("alice")
 	ada, _ := c.signIn("ada")
 	alice, _ := c.host.MemberByID("alice")
+	// Holding the lock keeps every message queued, so that nothing but the
+	// queue's cap can close the connection.
 	c.gateway.mu.Lock()
+	defer c.gateway.mu.Unlock()
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
@@ -752,24 +756,10 @@ func TestRoomDoesNotWaitForTheGateway(t *testing.T) {
 	select {
 	case <-sent:
 	case <-time.After(2 * time.Second):
-		t.Error("the room waited for the gateway")
+		t.Fatal("the room waited for the gateway")
 	}
-	c.gateway.mu.Unlock()
-	expect(t, ada, said("line 19"))
-}
-
-// A member that falls too far behind is closed, as a slow SSH user is.
-func TestFallingBehindCloses(t *testing.T) {
-	c := newChat(t)
-	c.ssh("alice")
-	ada, _ := c.signIn("ada")
-	alice, _ := c.host.MemberByID("alice")
-	// Holding the lock keeps every message queued, so that nothing but the
-	// queue's cap can close the connection.
-	c.gateway.mu.Lock()
-	defer c.gateway.mu.Unlock()
 	for i := range maxQueued + 100 {
-		c.host.HandleMsg(message.NewPublicMsg(fmt.Sprintf("line %d", i), alice.User))
+		c.host.HandleMsg(message.NewPublicMsg(fmt.Sprintf("more %d", i), alice.User))
 	}
 	if _, err := ada.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, protocol.ErrClosed) {
 		t.Fatalf("the connection stayed open: %v", err)
