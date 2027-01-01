@@ -473,11 +473,11 @@ func TestAddressLimited(t *testing.T) {
 		}
 	}
 
-	// An IPv6 client may have a whole /64.
+	// An IPv6 client may have a whole /56.
 	for i := range maxSignIns + 1 {
-		err := c.gateway.checkSignIn(&net.TCPAddr{IP: net.ParseIP(fmt.Sprintf("2001:db8::%x", i+1))})
+		err := c.gateway.checkSignIn(&net.TCPAddr{IP: net.ParseIP(fmt.Sprintf("2001:db8:0:%x::1", i+1))})
 		if i == maxSignIns && !errors.Is(err, protocol.ErrRetryAfter) {
-			t.Fatalf("a sign-in past the limit from the same /64: %v", err)
+			t.Fatalf("a sign-in past the limit from the same /56: %v", err)
 		}
 	}
 }
