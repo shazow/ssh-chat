@@ -61,7 +61,7 @@ func (g *Gateway) RoomJoin(_ context.Context, _ *server.Conn, p protocol.RoomJoi
 	return nil
 }
 
-// RoomLeave of another user is /kick.
+// RoomLeave kicks another user, as /kick does.
 func (g *Gateway) RoomLeave(ctx context.Context, c *server.Conn, p protocol.RoomLeaveParams, _ server.Reply[protocol.OK]) error {
 	s, _ := c.Data().(*session)
 	if p.UserID == "" || p.UserID == c.UserID() {
