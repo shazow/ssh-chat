@@ -482,6 +482,20 @@ func TestAddressLimited(t *testing.T) {
 	}
 }
 
+// A client that doesn't sign in in time is disconnected.
+func TestSignInTimeout(t *testing.T) {
+	defer func(d time.Duration) { signInTimeout = d }(signInTimeout)
+	signInTimeout = 100 * time.Millisecond
+	c := newChat(t)
+	idle := aprontest.Connect(t, c.gateway.server)
+	ada, _ := c.signIn("ada")
+	if _, err := idle.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, protocol.ErrClosed) {
+		t.Fatalf("a client that didn't sign in stayed connected: %v", err)
+	}
+	time.Sleep(2 * signInTimeout)
+	post(t, ada, "still here")
+}
+
 func TestRoomsHistoryAndStatus(t *testing.T) {
 	c := newChat(t)
 	op := c.sshOp("op")

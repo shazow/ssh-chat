@@ -68,6 +68,9 @@ const (
 	maxMentions = 256
 )
 
+// signInTimeout is how long a client may stay connected without signing in.
+var signInTimeout = 30 * time.Second
+
 // errDisconnected is the error of a member's connection once it is closed.
 var errDisconnected = protocol.Denied("Disconnected from the chat")
 
@@ -258,10 +261,16 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 }
 
 // onConnect counts a network connection against its address's limit, and
-// admits a Local one. The server opens one, already signed in, for each link
-// (Config.Links) and for each of its users.
+// closes it if it doesn't sign in in time. It admits a Local one: the server
+// opens one, already signed in, for each link (Config.Links) and for each of
+// its users.
 func (g *Gateway) onConnect(ctx context.Context, c *server.Conn) error {
 	if !c.Local() {
+		time.AfterFunc(signInTimeout, func() {
+			if c.Data() == nil {
+				c.CloseWithError(protocol.Denied("Took too long to sign in"))
+			}
+		})
 		return g.checkConnection(c.RemoteAddr())
 	}
 	u := c.Identity()
