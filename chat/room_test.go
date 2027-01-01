@@ -58,7 +58,7 @@ func TestIgnore(t *testing.T) {
 	// serves once all have joined, so that each gets each join once: joins
 	// are announced from their own goroutines, in any order.
 	users := make([]ScreenedUser, 3)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		screen := &MockScreen{}
 		user := message.NewUserScreen(message.SimpleID(fmt.Sprintf("user%d", i)), screen)
 		users[i] = ScreenedUser{
@@ -74,7 +74,7 @@ func TestIgnore(t *testing.T) {
 	go ch.Serve()
 
 	for _, u := range users {
-		for i := 0; i < 3; i++ {
+		for range 3 {
 			u.user.HandleMsg(u.user.ConsumeOne())
 			u.screen.Read(&buffer)
 		}
@@ -171,7 +171,7 @@ func TestMute(t *testing.T) {
 	// are announced from their own goroutines, in any order.
 	users := make([]ScreenedUser, 3)
 	members := make([]*Member, 3)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		screen := &MockScreen{}
 		user := message.NewUserScreen(message.SimpleID(fmt.Sprintf("user%d", i)), screen)
 		users[i] = ScreenedUser{
@@ -188,7 +188,7 @@ func TestMute(t *testing.T) {
 	go ch.Serve()
 
 	for _, u := range users {
-		for i := 0; i < 3; i++ {
+		for range 3 {
 			u.user.HandleMsg(u.user.ConsumeOne())
 			u.screen.Read(&buffer)
 		}
@@ -526,7 +526,7 @@ func TestRoomServerAssignedNames(t *testing.T) {
 		}
 	}
 	for _, u := range users {
-		for i := 0; i < 2; i++ {
+		for range 2 {
 			u.user.HandleMsg(u.user.ConsumeOne())
 			u.screen.Read(&buffer)
 		}
