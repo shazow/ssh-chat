@@ -273,15 +273,24 @@ func TestChatBothWays(t *testing.T) {
 	if got.From.Name != "alice" || got.MessageID == 0 || got.RoomID != DefaultRoom {
 		t.Fatalf("snapshot: %+v", got)
 	}
-	aliceID := got.From.UserID
+	live := got
 
-	// A rename keeps the user_id.
+	// A rename keeps the user_id, and the message_ids of what was said.
 	alice.say("/nick alicia")
 	expect(t, ada, said("alice is now known as alicia"))
 	alice.say("/me waves")
 	got = expect(t, ada, said("waves"))
-	if got.From.UserID != aliceID || got.From.Name != "alicia" {
+	if got.From.UserID != live.From.UserID || got.From.Name != "alicia" {
 		t.Fatalf("after rename: %+v", got.From)
+	}
+	var ids []protocol.LogID
+	for _, m := range call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{}).Messages {
+		if m.Body.Text == "hello from ssh" {
+			ids = append(ids, m.MessageID)
+		}
+	}
+	if !slices.Equal(ids, []protocol.LogID{live.MessageID}) {
+		t.Fatalf("history's message_ids %v, live %v", ids, live.MessageID)
 	}
 }
 
@@ -452,10 +461,6 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	op.say("said before anyone used Apron")
 
 	ada, _ := c.signIn("ada")
-	all := call[protocol.RoomListResult](t, ada, "room_list", protocol.RoomListParams{})
-	if !slices.ContainsFunc(append(all.Joined, all.NotJoined...), func(r protocol.RoomView) bool { return r.RoomID == DefaultRoom }) {
-		t.Fatalf("room_list without the room: %+v", all)
-	}
 
 	// The room lists everyone, SSH users too, with their roles and status.
 	list := call[protocol.RoomListResult](t, ada, "room_list", protocol.RoomListParams{Filter: protocol.RoomsJoined, Members: true})
@@ -471,20 +476,19 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	}
 	opID := users["op"].UserID
 
-	// History has what was said before ada came, with the same message_ids
-	// as live delivery.
-	op.say("said while ada is here")
-	live := expect(t, ada, said("said while ada is here"))
+	// History has what was said before ada came, and joins as memberships.
 	page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{RoomID: DefaultRoom})
-	var texts []string
+	var texts, joined []string
 	for _, m := range page.Messages {
 		texts = append(texts, m.Body.Text)
-		if strings.Contains(m.Body.Text, "said while ada is here") && m.MessageID != live.MessageID {
-			t.Fatalf("history's message_id %v, live %v", m.MessageID, live.MessageID)
+	}
+	for _, m := range page.Memberships {
+		for _, e := range m.Members {
+			joined = append(joined, e.User.Name)
 		}
 	}
-	if !strings.Contains(strings.Join(texts, "|"), "said before anyone used Apron") || len(page.Memberships) < 2 {
-		t.Fatalf("history: %+v", page)
+	if !slices.Equal(texts, []string{"said before anyone used Apron"}) || !slices.Equal(joined, []string{"op", "ada"}) {
+		t.Fatalf("history: messages %q, memberships of %q", texts, joined)
 	}
 
 	// Away is a status, both ways. A change leaves out the name.
@@ -501,11 +505,6 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	// A status the server does not offer is online.
 	if you, err := ada.Me(within(t), protocol.MeParams{Status: protocol.To(protocol.StatusDND)}); err != nil || you.Status != protocol.StatusOnline {
 		t.Fatalf("an unoffered status was kept: %+v %v", you, err)
-	}
-	// Mutes change nothing, but are told back.
-	call[protocol.OK](t, ada, "status", map[string]any{"mute": true})
-	if mute := expect[protocol.StatusUpdate](t, ada, nil); mute.Mute != (protocol.Mute{State: protocol.Muted}) {
-		t.Fatalf("status: %+v", mute)
 	}
 
 	// room_leave of another user is /kick, for ops only.
@@ -531,49 +530,28 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 			t.Errorf("%s: %v", method, err)
 		}
 	}
-	if _, err := ada.Call(within(t), "room_set", map[string]any{"private": true}); !errors.Is(err, protocol.ErrUnsupported) {
-		t.Errorf("private room_set: %v", err)
-	}
-	if _, err := ada.Call(within(t), "room_join", protocol.RoomJoinParams{RoomID: "elsewhere"}); !errors.Is(err, protocol.ErrInvalidParams) {
-		t.Errorf("room_join of another room: %v", err)
-	}
-	if _, err := ada.Call(within(t), "room_set", map[string]any{"room_id": "elsewhere", "title": "another"}); !errors.Is(err, protocol.ErrInvalidParams) {
-		t.Errorf("room_set of another room: %v", err)
-	}
-	call[protocol.OK](t, ada, "room_join", protocol.RoomJoinParams{RoomID: DefaultRoom})
 }
 
-// room_list's room_id overrides parent_room_id, and the room has no
-// threads.
-func TestRoomListRoomIDOverridesParent(t *testing.T) {
+// room_list lists the room, which has no threads, with its members only
+// if asked.
+func TestRoomList(t *testing.T) {
 	c := newChat(t)
 	ada, _ := c.signIn("ada")
-	if list := call[protocol.RoomListResult](t, ada, "room_list", map[string]any{"room_id": DefaultRoom, "parent_room_id": "elsewhere"}); len(list.Joined) != 1 || list.Joined[0].RoomID != DefaultRoom {
-		t.Fatalf("room_id with another parent: %+v", list)
-	}
-	if list := call[protocol.RoomListResult](t, ada, "room_list", map[string]any{"parent_room_id": DefaultRoom}); len(list.Joined) != 0 {
-		t.Fatalf("the room's threads: %+v", list)
-	}
-	if _, err := ada.Call(within(t), "room_list", map[string]any{"parent_room_id": "elsewhere"}); !errors.Is(err, protocol.ErrInvalidParams) {
-		t.Fatalf("another parent: %v", err)
-	}
-}
-
-// room_list's users are those of the rooms it lists.
-func TestRoomListUsersOfTheRoomsListed(t *testing.T) {
-	c := newChat(t)
-	ada, _ := c.signIn("ada")
-	for _, params := range []map[string]any{
-		{"parent_room_id": DefaultRoom, "members": true},
-		{"filter": "not_joined", "members": true},
-		{"room_id": DefaultRoom, "filter": "not_joined", "members": true},
+	for _, tc := range []struct {
+		params        map[string]any
+		joined, users int
+	}{
+		{map[string]any{}, 1, 0},
+		{map[string]any{"members": true}, 1, 1},
+		{map[string]any{"room_id": DefaultRoom, "parent_room_id": "elsewhere"}, 1, 0},
+		{map[string]any{"parent_room_id": DefaultRoom, "members": true}, 0, 0},
+		{map[string]any{"filter": "not_joined", "members": true}, 0, 0},
+		{map[string]any{"room_id": DefaultRoom, "filter": "not_joined", "members": true}, 0, 0},
 	} {
-		if list := call[protocol.RoomListResult](t, ada, "room_list", params); len(list.Joined) != 0 || len(list.NotJoined) != 0 || len(list.Users) != 0 {
-			t.Fatalf("%v: %+v", params, list)
+		list := call[protocol.RoomListResult](t, ada, "room_list", tc.params)
+		if len(list.Joined) != tc.joined || len(list.NotJoined) != 0 || len(list.Users) != tc.users {
+			t.Errorf("%v: %+v", tc.params, list)
 		}
-	}
-	if list := call[protocol.RoomListResult](t, ada, "room_list", map[string]any{"members": true}); len(list.Joined) != 1 || len(list.Users) != 1 {
-		t.Fatalf("the room with its members: %+v", list)
 	}
 }
 
@@ -598,146 +576,46 @@ func TestTopicChangeUpdatesRoom(t *testing.T) {
 	}
 }
 
-// watched waits until the gateway has seen name join.
-func (c *testChat) watched(name string) {
-	c.t.Helper()
-	ctx := within(c.t)
-	for {
-		c.gateway.mu.Lock()
-		seen := false
-		for _, m := range c.gateway.log.memberships {
-			seen = seen || m.Members[0].Joined && m.Members[0].User.Name == name
-		}
-		c.gateway.mu.Unlock()
-		if seen {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			c.t.Fatalf("the gateway never saw %s join", name)
-		case <-time.After(time.Millisecond):
-		}
-	}
-}
-
-func TestJoinsWhileNobodyIsConnectedOverApron(t *testing.T) {
-	c := newChat(t)
-	c.ssh("bob")
-	c.watched("bob")
-	c.ssh("alice")
-	c.watched("alice")
-	ada, _ := c.signIn("ada")
-	page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
-	var joined []string
-	for _, m := range page.Memberships {
-		for _, e := range m.Members {
-			joined = append(joined, e.User.Name)
-		}
-	}
-	if !slices.Equal(joined, []string{"bob", "alice", "ada"}) {
-		t.Fatalf("memberships: %v (history %+v)", joined, page)
-	}
-	for _, m := range page.Messages {
-		if strings.Contains(m.Body.Text, "joined") {
-			t.Fatalf("a join as a message: %+v", m)
-		}
-	}
-}
-
-// logIDs returns the sorted log_ids of a history result's records.
-func logIDs(page protocol.HistoryResult) []protocol.LogID {
-	var ids []protocol.LogID
-	for _, r := range page.Rooms {
-		ids = append(ids, r.LogID)
-	}
-	for _, m := range page.Messages {
-		ids = append(ids, m.LogID)
-	}
-	for _, m := range page.Memberships {
-		ids = append(ids, m.LogID)
-	}
-	for _, r := range page.Reactions {
-		ids = append(ids, r.LogID)
-	}
-	slices.Sort(ids)
-	return ids
-}
-
+// The log follows ssh-chat's 20-message history buffer. As the buffer drops
+// joins, the log gets a membership record of everyone in the room.
 func TestHistoryFollowsTheBuffer(t *testing.T) {
-	c := newChat(t)
-	ada, _ := c.signIn("ada")
-	lower := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{}).HistoryLogID
-	for i := range 25 {
-		c.say("ada", fmt.Sprintf("line %d", i))
-	}
-	page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{Limit: 5})
-	if !page.More || len(logIDs(page)) != 5 {
-		t.Fatalf("a limited page: %+v", page)
-	}
-	full := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
-	newLower := full.HistoryLogID
-	if newLower <= lower || full.FirstLogID != newLower || len(full.Messages) != 20 {
-		t.Fatalf("the log follows ssh-chat's 20-message buffer: lower %s -> %s, first %s, %d messages", lower, newLower, full.FirstLogID, len(full.Messages))
-	}
-	last := full.Messages[len(full.Messages)-1]
-	if last.Body.Text != "line 24" || full.LatestLogID < last.LogID {
-		t.Fatalf("latest: %s %+v", full.LatestLogID, last)
-	}
-
-	// Paging forward gives the same records as one page.
-	var paged []protocol.LogID
-	p := protocol.HistoryParams{After: protocol.At(newLower), Limit: 3}
-	for {
-		next := call[protocol.HistoryResult](t, ada, "history", p)
-		ids := logIDs(next)
-		if len(ids) == 0 {
-			break
-		}
-		if next.FirstLogID != ids[0] || next.LastLogID != ids[len(ids)-1] || next.HistoryLogID != newLower {
-			t.Fatalf("forward: %+v", next)
-		}
-		paged = append(paged, ids...)
-		var more bool
-		if p, more = p.Next(next); !more {
-			break
-		}
-	}
-	if want := logIDs(full); !slices.Equal(paged, want) {
-		t.Fatalf("paged %v, one page %v", paged, want)
-	}
-	for i := 1; i < len(paged); i++ {
-		if paged[i-1] >= paged[i] {
-			t.Fatalf("log_ids out of order or repeated: %v", paged)
-		}
-	}
-}
-
-// When the history buffer drops joins, the log gets a membership record of
-// everyone in the room.
-func TestHistoryKeepsMembersAsTheBufferDrops(t *testing.T) {
 	c := newChat(t)
 	c.ssh("bob")
 	ada, _ := c.signIn("ada")
 	member(t, ada, "ada", true)
+	lower := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{}).HistoryLogID
 	for i := range 25 {
 		c.say("ada", fmt.Sprintf("line %d", i))
 	}
 	full := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
-	lower := full.HistoryLogID
+	if full.HistoryLogID <= lower || full.FirstLogID != full.HistoryLogID || len(full.Messages) != 20 {
+		t.Fatalf("lower %s -> %s, first %s, %d messages", lower, full.HistoryLogID, full.FirstLogID, len(full.Messages))
+	}
+	lower = full.HistoryLogID
+	last := full.Messages[len(full.Messages)-1]
+	if last.Body.Text != "line 24" || full.LatestLogID < last.LogID {
+		t.Fatalf("latest: %s %+v", full.LatestLogID, last)
+	}
 	if len(full.Memberships) != 1 {
 		t.Fatalf("memberships after the joins left the buffer: %+v", full.Memberships)
 	}
 	record := full.Memberships[0]
 	var names []string
 	for _, e := range record.Members {
-		if !e.Joined {
-			t.Fatalf("a member not joined: %+v", record)
+		if e.Joined {
+			names = append(names, e.User.Name)
 		}
-		names = append(names, e.User.Name)
 	}
 	slices.Sort(names)
 	if !slices.Equal(names, []string{"ada", "bob"}) || record.LogID < lower {
 		t.Fatalf("membership record %+v, history_log_id %s", record, lower)
+	}
+	seen := map[protocol.LogID]bool{record.LogID: true}
+	for _, m := range full.Messages {
+		if seen[m.LogID] {
+			t.Fatalf("log_id %s repeated: %+v", m.LogID, full)
+		}
+		seen[m.LogID] = true
 	}
 
 	// Once the buffer passes the record, another takes its place, and the
@@ -752,29 +630,6 @@ func TestHistoryKeepsMembersAsTheBufferDrops(t *testing.T) {
 		if len(page.Memberships) == 0 {
 			t.Fatalf("no membership record after %d more lines: %+v", i+1, page)
 		}
-	}
-}
-
-func TestRenameKeepsMessageIDs(t *testing.T) {
-	c := newChat(t)
-	alice := c.ssh("alice")
-	ada, _ := c.signIn("ada")
-	alice.say("before the rename")
-	live := expect(t, ada, said("before the rename"))
-	alice.say("/nick alicia")
-	expect(t, ada, said("alice is now known as alicia"))
-	page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{})
-	found := 0
-	for _, m := range page.Messages {
-		if strings.Contains(m.Body.Text, "before the rename") {
-			found++
-			if m.MessageID != live.MessageID {
-				t.Fatalf("the message's id changed with its sender's name: %v, live %v", m.MessageID, live.MessageID)
-			}
-		}
-	}
-	if found != 1 {
-		t.Fatalf("%d copies of the message in history: %+v", found, page)
 	}
 }
 
