@@ -504,3 +504,46 @@ func TestRoomNamesPrefix(t *testing.T) {
 		t.Errorf("got: %q; want: %q", got, want)
 	}
 }
+
+func TestRoomServerAssignedNames(t *testing.T) {
+	// Only the server gives names with '@', so commands take them as sent.
+	var buffer []byte
+
+	ch := NewRoom()
+	go ch.Serve()
+	defer ch.Close()
+
+	users := make([]ScreenedUser, 2)
+	for i, name := range []string{"alice", "bob@linked.example"} {
+		screen := &MockScreen{}
+		users[i] = ScreenedUser{user: message.NewUserScreen(message.SimpleID(name), screen), screen: screen}
+		if _, err := ch.Join(users[i].user); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, u := range users {
+		for i := 0; i < 2; i++ {
+			u.user.HandleMsg(u.user.ConsumeOne())
+			u.screen.Read(&buffer)
+		}
+	}
+	alice := users[0]
+
+	if err := sendCommand("/focus bob@linked.example", alice, ch, &buffer); err != nil {
+		t.Fatal(err)
+	}
+	expectOutput(t, buffer, "-> Focusing: bob@linked.example"+message.Newline)
+	// Other names are cleaned up, as ever.
+	if err := sendCommand("/focus @alice @bob@linked.example a_name_too_long_to_keep", alice, ch, &buffer); err != nil {
+		t.Fatal(err)
+	}
+	expectOutput(t, buffer, "-> Focusing: alice, bob@linked.example, a_name_too_long_"+message.Newline)
+	if err := sendCommand("/focus @@alice alice@x", alice, ch, &buffer); err != nil {
+		t.Fatal(err)
+	}
+	expectOutput(t, buffer, "-> Focusing: alice, alicex"+message.Newline)
+	if err := sendCommand("/ignore bob@linked.example", alice, ch, &buffer); err != nil {
+		t.Fatal(err)
+	}
+	expectOutput(t, buffer, "-> Ignoring: bob@linked.example"+message.Newline)
+}

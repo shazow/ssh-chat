@@ -9,7 +9,8 @@ var (
 
 const maxLength = 16
 
-// Name returns a name with only allowed characters and a reasonable length
+// Name returns a name with only allowed characters and a reasonable length,
+// excluding the characters reserved for names the server assigns, such as '@'.
 func Name(s string) string {
 	s = reStripName.ReplaceAllString(s, "")
 	nameLength := maxLength
