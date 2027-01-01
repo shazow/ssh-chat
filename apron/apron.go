@@ -83,10 +83,10 @@ type Gateway struct {
 	apronConns map[*message.User]*server.Conn // Apron members.
 	nextID     int
 	guests     int
-	log        logState
+	log        *logState
 
 	// addrConns counts the connections from each address, and addrSignIns
-	// guests' sign-ins since addrSignInsSince, both by addrKey.
+	// guests' sign-ins since addrSignInsSince, both by newAddrKey.
 	addrConns        map[string]int
 	addrSignIns      map[string]int
 	addrSignInsSince time.Time
@@ -102,6 +102,7 @@ func New(config Config) *Gateway {
 		users:      make(map[string]*message.User),
 		apronConns: make(map[*message.User]*server.Conn),
 		addrConns:  make(map[string]int),
+		log:        newLogState(),
 	}
 	g.roomID = config.RoomID
 	if g.roomID == "" {
@@ -113,7 +114,6 @@ func New(config Config) *Gateway {
 	g.msgIDs.Clock = &g.clock
 	g.roomLogID = g.clock.Next()
 	g.firstLogID, g.topic = g.roomLogID, g.host.Topic()
-	g.log.init()
 	router := g.newRouter(g.host.Commands())
 	g.server = server.New(g, server.Config{
 		Messages:     g,
@@ -215,7 +215,7 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 
 // connected counts a connection against its address's limit.
 func (g *Gateway) connected(_ context.Context, c *server.Conn) error {
-	key := addrKey(c.RemoteAddr())
+	key := newAddrKey(c.RemoteAddr())
 	if key == "" {
 		return nil
 	}
@@ -230,7 +230,7 @@ func (g *Gateway) connected(_ context.Context, c *server.Conn) error {
 
 // checkSignIn counts a guest's sign-in against its address's limit.
 func (g *Gateway) checkSignIn(addr net.Addr) error {
-	key := addrKey(addr)
+	key := newAddrKey(addr)
 	if key == "" {
 		return nil
 	}
@@ -326,7 +326,7 @@ func (g *Gateway) signInLocked(user *message.User) (protocol.User, []protocol.Fr
 }
 
 func (g *Gateway) disconnected(c *server.Conn) {
-	if key := addrKey(c.RemoteAddr()); key != "" {
+	if key := newAddrKey(c.RemoteAddr()); key != "" {
 		g.mu.Lock()
 		g.addrConns[key]--
 		if g.addrConns[key] == 0 {
@@ -377,7 +377,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 		m := message.NewPublicMsg(g.withNames(protocol.Body{Text: line, Mentions: p.Body.Mentions}), s.user)
 		if !p.ReplyTo.IsZero() && len(posted) == 0 {
 			g.mu.Lock()
-			g.log.replyTo[keyOf(m)] = p.ReplyTo
+			g.log.replyTo[newMsgKey(m)] = p.ReplyTo
 			g.mu.Unlock()
 		}
 		posted = append(posted, m)
@@ -395,7 +395,7 @@ func (g *Gateway) Message(ctx context.Context, c *server.Conn, p protocol.Messag
 	}
 	var result protocol.MessageResult
 	if len(posted) > 0 {
-		result.MessageID, _ = g.msgIDs.Lookup(keyOf(posted[0]))
+		result.MessageID, _ = g.msgIDs.Lookup(newMsgKey(posted[0]))
 	}
 	return reply.Send(result)
 }
@@ -493,13 +493,13 @@ func (g *Gateway) withNames(body protocol.Body) string {
 	})
 }
 
-// idRE matches a whole ID, so that @u1 is not the start of @u10.
-var idRE = regexp.MustCompile(`[A-Za-z0-9_.+@:-]+`)
+// reID matches a whole ID, so that @u1 is not the start of @u10.
+var reID = regexp.MustCompile(`[A-Za-z0-9_.+@:-]+`)
 
 // writeMentions replaces each mention of a user_id in text with the name
 // that name returns for it.
 func writeMentions(text string, name func(userID string) (string, bool)) string {
-	return idRE.ReplaceAllStringFunc(text, func(token string) string {
+	return reID.ReplaceAllStringFunc(text, func(token string) string {
 		if userID, ok := strings.CutPrefix(token, "@"); ok {
 			if n, ok := name(userID); ok {
 				return n
@@ -654,18 +654,18 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *protocol.Log
 			Ext: protocol.Ext{}.With("ssh-chat", map[string]any{"private": true, "to": to}),
 		})
 	case message.PublicMsg, *message.EmoteMsg, *message.AnnounceMsg:
-		if id, ok := g.msgIDs.Lookup(keyOf(m)); !ok || !g.log.present[id] {
+		if id, ok := g.msgIDs.Lookup(newMsgKey(m)); !ok || !g.log.present[id] {
 			g.syncLocked()
 		}
 		// A muted member's own message is not in the history.
-		id := g.msgIDs.ID(keyOf(m), m.Timestamp())
+		id := g.msgIDs.ID(newMsgKey(m), m.Timestamp())
 		if id <= *last {
 			return // Delivered already.
 		}
 		// Two messages posted at once can arrive out of history order, so
 		// send any earlier ones first.
 		for _, e := range g.log.entries {
-			if eid, ok := g.msgIDs.Lookup(keyOf(e)); ok && eid > *last && eid < id && due(user, e) {
+			if eid, ok := g.msgIDs.Lookup(newMsgKey(e)); ok && eid > *last && eid < id && isDue(user, e) {
 				g.liveLocked(c, e, eid)
 			}
 		}
@@ -686,9 +686,9 @@ func (g *Gateway) liveLocked(c *server.Conn, m message.Message, id protocol.LogI
 	}
 }
 
-// due returns whether the room sends a message to a member, as
+// isDue returns whether the room sends a message to a member, as
 // Room.HandleMsg decides.
-func due(user *message.User, m message.Message) bool {
+func isDue(user *message.User, m message.Message) bool {
 	if f, ok := m.(message.MessageFrom); ok && user.Ignored.In(f.From().ID()) {
 		return false
 	}

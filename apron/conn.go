@@ -27,10 +27,10 @@ func (c *connection) RemoteAddr() net.Addr {
 	return &net.TCPAddr{IP: net.IPv4zero}
 }
 
-// addrKey returns what a client's address counts against limits as: its IP,
-// or for IPv6 its /64, which one client may have all of. Only a WebSocket
-// client has an address; for any other it returns "".
-func addrKey(addr net.Addr) string {
+// newAddrKey returns what a client's address counts against limits as: its
+// IP, or for IPv6 its /64, which one client may have all of. Only a
+// WebSocket client has an address; for any other it returns "".
+func newAddrKey(addr net.Addr) string {
 	if addr == nil {
 		return ""
 	}
