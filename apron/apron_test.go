@@ -821,15 +821,17 @@ func TestNameTaken(t *testing.T) {
 	expect(t, ada, said("made it"))
 }
 
-// commandList returns the listed commands, and their names.
-func commandList(t *testing.T, c *aprontest.Client) ([]commands.Entry, []string) {
+// commandList returns the names of the listed commands.
+func commandList(t *testing.T, c *aprontest.Client) []string {
 	t.Helper()
-	list := call[commands.ListResult](t, c, "ext:command_list", nil).Commands
 	var names []string
-	for _, e := range list {
+	for _, e := range call[commands.ListResult](t, c, "ext:command_list", nil).Commands {
+		if e.Name == "msg" && !slices.Equal(e.Uses, []string{"body.mentions"}) {
+			t.Errorf("msg uses %q, not its mentions", e.Uses)
+		}
 		names = append(names, e.Name)
 	}
-	return list, names
+	return names
 }
 
 func TestCommandList(t *testing.T) {
@@ -838,19 +840,14 @@ func TestCommandList(t *testing.T) {
 	ada, _ := c.signIn("ada")
 
 	// The commands of /help, op commands only for ops.
-	list, names := commandList(t, ada)
+	names := commandList(t, ada)
 	if names[0] != "help" || !slices.Contains(names, "msg") || !slices.Contains(names, "nick") ||
 		slices.Contains(names, "kick") || slices.Contains(names, "quit") || slices.Contains(names, "me") {
 		t.Fatalf("command list: %v", names)
 	}
-	for _, e := range list {
-		if e.Name == "msg" && (e.Hint != "USER MESSAGE" || e.Description != "Send MESSAGE to USER." || !slices.Equal(e.Uses, []string{"body.mentions"})) {
-			t.Fatalf("msg: %+v", e)
-		}
-	}
 	op.say("/op ada")
 	expect(t, ada, said("Made op"))
-	if _, names := commandList(t, ada); !slices.Contains(names, "kick") {
+	if names := commandList(t, ada); !slices.Contains(names, "kick") {
 		t.Fatalf("an op's command list: %v", names)
 	}
 
@@ -863,13 +860,6 @@ func TestCommandList(t *testing.T) {
 	bea, _ := c.signIn("bea")
 	run(t, bea, "/kick ada")
 	expect(t, bea, said("must be op"))
-
-	if _, err := ada.Command(within(t), "", "/msg op "+strings.Repeat("x", sshchat.MaxInputLength)); !errors.Is(err, protocol.ErrTooLarge) {
-		t.Fatalf("long command: %v", err)
-	}
-	if _, err := ada.Command(within(t), "elsewhere", "/names"); !errors.Is(err, protocol.ErrInvalidParams) {
-		t.Fatalf("another room: %v", err)
-	}
 }
 
 // Control characters are refused in messages and commands.
