@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -71,9 +72,9 @@ type Env []EnvVar
 
 // Get returns the latest value for a given key, or empty string if not found
 func (e Env) Get(key string) string {
-	for i := len(e) - 1; i >= 0; i-- {
-		if e[i].Key == key {
-			return e[i].Value
+	for _, v := range slices.Backward(e) {
+		if v.Key == key {
+			return v.Value
 		}
 	}
 	return ""
