@@ -23,6 +23,7 @@ import (
 
 	sshchat "github.com/shazow/ssh-chat"
 	"github.com/shazow/ssh-chat/chat/message"
+	"github.com/shazow/ssh-chat/set"
 	"github.com/shazow/ssh-chat/sshd"
 )
 
@@ -773,9 +774,12 @@ func TestMessagesArriveInLogOrder(t *testing.T) {
 	sender, _ := c.host.MemberByID("ada")
 	member, _ := c.host.MemberByID("bob")
 	first, second := message.NewPublicMsg("first", sender.User), message.NewPublicMsg("second", sender.User)
-	// As two posts at once may do.
-	c.host.HistoryBuffer().Add(first)
-	c.host.HistoryBuffer().Add(second)
+	// As two posts at once may do. Ignoring ada keeps the room from sending
+	// them to bob.
+	member.User.Ignored.Add(set.Itemize(sender.ID(), sender.User))
+	c.host.HandleMsg(first)
+	c.host.HandleMsg(second)
+	member.User.Ignored.Remove(sender.ID())
 	member.User.Send(second)
 	member.User.Send(first)
 	member.User.Send(message.NewPublicMsg("third", sender.User))

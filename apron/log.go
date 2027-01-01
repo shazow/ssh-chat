@@ -3,7 +3,6 @@ package apron
 import (
 	"cmp"
 	"fmt"
-	"math"
 	"regexp"
 	"slices"
 
@@ -80,7 +79,7 @@ var (
 // gives message_ids to new messages, recognizes joins and leaves, and tells
 // clients of members' changes.
 func (g *Gateway) syncLocked() {
-	entries := g.host.HistoryBuffer().Get(math.MaxInt)
+	entries := g.host.HistoryEntries()
 	members := g.roomMembers()
 	present := make(map[protocol.LogID]bool, len(entries))
 	referenced := make(map[*message.User]bool)
