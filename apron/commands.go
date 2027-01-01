@@ -63,7 +63,7 @@ func (g *Gateway) isOp(_ context.Context, c *server.Conn, _ string) bool {
 }
 
 // checkCommand checks a command line as a line of input, and keeps it in the
-// call's Data with mentions written as names.
+// call's Data with mentions written as IDs.
 func (g *Gateway) checkCommand(_ context.Context, call *commands.Call) error {
 	s, _ := call.Conn.Data().(*session)
 	text := strings.TrimSpace(call.Params.Body.Text)
@@ -79,7 +79,7 @@ func (g *Gateway) checkCommand(_ context.Context, call *commands.Call) error {
 	if err := g.checkRate(s, 1); err != nil {
 		return err
 	}
-	text = g.sshText(s, protocol.Body{Text: text, Mentions: call.Params.Body.Mentions})
+	text = g.commandText(s, protocol.Body{Text: text, Mentions: call.Params.Body.Mentions})
 	call.Data = text
 	_, call.Args, _ = commands.Parse(text)
 	return nil
