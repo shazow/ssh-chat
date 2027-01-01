@@ -230,7 +230,7 @@ func main() {
 		if err != nil {
 			fail(11, "Failed to listen for apron.chat on socket: %v\n", err)
 		}
-		printLinks(links, address, bind.roomID())
+		printApronInvites(links, address, bind.roomID())
 		server := &http.Server{Handler: gateway.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			fmt.Fprintln(os.Stderr, server.Serve(apronListener))
