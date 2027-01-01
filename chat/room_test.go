@@ -514,7 +514,7 @@ func TestRoomServerAssignedNames(t *testing.T) {
 	defer ch.Close()
 
 	users := make([]ScreenedUser, 2)
-	for i, name := range []string{"alice", "bob@remote.example"} {
+	for i, name := range []string{"alice", "bob@linked.example"} {
 		screen := &MockScreen{}
 		users[i] = ScreenedUser{user: message.NewUserScreen(message.SimpleID(name), screen), screen: screen}
 		if _, err := ch.Join(users[i].user); err != nil {
@@ -529,21 +529,21 @@ func TestRoomServerAssignedNames(t *testing.T) {
 	}
 	alice := users[0]
 
-	if err := sendCommand("/focus bob@remote.example", alice, ch, &buffer); err != nil {
+	if err := sendCommand("/focus bob@linked.example", alice, ch, &buffer); err != nil {
 		t.Fatal(err)
 	}
-	expectOutput(t, buffer, "-> Focusing: bob@remote.example"+message.Newline)
+	expectOutput(t, buffer, "-> Focusing: bob@linked.example"+message.Newline)
 	// Other names are cleaned up, as ever.
-	if err := sendCommand("/focus @alice @bob@remote.example a_name_too_long_to_keep", alice, ch, &buffer); err != nil {
+	if err := sendCommand("/focus @alice @bob@linked.example a_name_too_long_to_keep", alice, ch, &buffer); err != nil {
 		t.Fatal(err)
 	}
-	expectOutput(t, buffer, "-> Focusing: alice, bob@remote.example, a_name_too_long_"+message.Newline)
+	expectOutput(t, buffer, "-> Focusing: alice, bob@linked.example, a_name_too_long_"+message.Newline)
 	if err := sendCommand("/focus @@alice alice@x", alice, ch, &buffer); err != nil {
 		t.Fatal(err)
 	}
 	expectOutput(t, buffer, "-> Focusing: alice, alicex"+message.Newline)
-	if err := sendCommand("/ignore bob@remote.example", alice, ch, &buffer); err != nil {
+	if err := sendCommand("/ignore bob@linked.example", alice, ch, &buffer); err != nil {
 		t.Fatal(err)
 	}
-	expectOutput(t, buffer, "-> Ignoring: bob@remote.example"+message.Newline)
+	expectOutput(t, buffer, "-> Ignoring: bob@linked.example"+message.Newline)
 }
