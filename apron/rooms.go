@@ -8,8 +8,8 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/server"
 )
 
-// historyLimit is the most records in a history page.
-const historyLimit = 200
+// maxHistoryPage is the most records in a history page.
+const maxHistoryPage = 200
 
 func (g *Gateway) roomLocked() protocol.Room {
 	return protocol.Room{RoomID: g.roomID, LogID: g.roomLogID, Description: g.topic}
@@ -90,7 +90,7 @@ func (g *Gateway) History(_ context.Context, _ *server.Conn, p protocol.HistoryP
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.syncLocked()
-	return reply.Send(server.Page(g.logLocked(), p, historyLimit))
+	return reply.Send(server.Page(g.logLocked(), p, maxHistoryPage))
 }
 
 // Status changes nothing: ssh-chat has no notifications to mute.

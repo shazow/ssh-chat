@@ -43,10 +43,13 @@ type logState struct {
 	evicted        bool
 }
 
-func (l *logState) init() {
-	l.memberships = make(map[protocol.LogID]*protocol.Membership)
-	l.replyTo = make(map[msgKey]protocol.MessageRef)
-	l.known = make(map[*message.User]protocol.User)
+// newLogState returns an empty log.
+func newLogState() *logState {
+	return &logState{
+		memberships: make(map[protocol.LogID]*protocol.Membership),
+		replyTo:     make(map[msgKey]protocol.MessageRef),
+		known:       make(map[*message.User]protocol.User),
+	}
 }
 
 // msgKey identifies a message. The room hands every member the same one.
@@ -57,8 +60,8 @@ type msgKey struct {
 	body string
 }
 
-// keyOf returns a message's key, which a rename doesn't change.
-func keyOf(m message.Message) msgKey {
+// newMsgKey returns a message's key, which a rename doesn't change.
+func newMsgKey(m message.Message) msgKey {
 	k := msgKey{kind: fmt.Sprintf("%T", m), when: m.Timestamp().UnixNano(), body: m.String()}
 	if b, ok := m.(interface{ Body() string }); ok {
 		k.body = b.Body()
@@ -71,8 +74,8 @@ func keyOf(m message.Message) msgKey {
 
 // Announcements of joins and leaves.
 var (
-	joinedRE = regexp.MustCompile(`^(.+) joined\. \(Connected: \d+\)$`)
-	leftRE   = regexp.MustCompile(`^(.+) left\. \(After .+\)$`)
+	reJoined = regexp.MustCompile(`^(.+) joined\. \(Connected: \d+\)$`)
+	reLeft   = regexp.MustCompile(`^(.+) left\. \(After .+\)$`)
 )
 
 // syncLocked brings the log and the members up to date with the room: it
@@ -85,7 +88,7 @@ func (g *Gateway) syncLocked() {
 	referenced := make(map[*message.User]bool)
 	var oldest, newest protocol.LogID
 	for i, m := range entries {
-		key := keyOf(m)
+		key := newMsgKey(m)
 		_, seen := g.msgIDs.Lookup(key)
 		id := g.msgIDs.ID(key, m.Timestamp())
 		present[id] = true
@@ -174,13 +177,13 @@ func (g *Gateway) syncLocked() {
 func (g *Gateway) classifyLocked(id protocol.LogID, text string, members []*chat.Member) {
 	var user protocol.User
 	var joined bool
-	if match := joinedRE.FindStringSubmatch(text); match != nil {
+	if match := reJoined.FindStringSubmatch(text); match != nil {
 		for _, member := range members {
 			if member.Name() == match[1] {
 				user, joined = g.userLocked(member.User), true
 			}
 		}
-	} else if match := leftRE.FindStringSubmatch(text); match != nil {
+	} else if match := reLeft.FindStringSubmatch(text); match != nil {
 		for _, u := range g.log.known {
 			if u.Name == match[1] {
 				user = u
@@ -206,7 +209,7 @@ func (g *Gateway) recordLocked(m message.Message, id protocol.LogID) (protocol.R
 	snapshot := func(from protocol.User, body protocol.Body, ext protocol.Ext) (protocol.Record, bool) {
 		return protocol.Record{LogID: id, Message: &protocol.Message{
 			MessageID: id, LogID: id, RoomID: g.roomID, From: from, Body: body,
-			ReplyTo: g.log.replyTo[keyOf(m)], Ext: ext,
+			ReplyTo: g.log.replyTo[newMsgKey(m)], Ext: ext,
 		}}, true
 	}
 	switch m := m.(type) {
@@ -229,7 +232,7 @@ func (g *Gateway) logLocked() server.Log {
 	room := g.roomLocked()
 	records := []protocol.Record{{LogID: g.roomLogID, Room: &room}}
 	for _, m := range g.log.entries {
-		id, ok := g.msgIDs.Lookup(keyOf(m))
+		id, ok := g.msgIDs.Lookup(newMsgKey(m))
 		if !ok {
 			continue
 		}
