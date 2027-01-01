@@ -932,6 +932,23 @@ func commandList(t *testing.T, c *aprontest.Client) []string {
 	return names
 }
 
+// A client's name and agent are kept only as long as an SSH client's.
+func TestSignInKeptShort(t *testing.T) {
+	c := newChat(t)
+	long := strings.Repeat("a", 10<<10)
+	if _, err := aprontest.Connect(t, c.gateway.server).Auth(within(t), protocol.AuthParams{Scheme: "guest", Name: long, Agent: long}); err != nil {
+		t.Fatal(err)
+	}
+	member, ok := c.host.MemberByID(long[:16])
+	if !ok {
+		t.Fatal("no member")
+	}
+	id := member.Identifier.(*sshchat.Identity)
+	if len(id.Connection.Name()) > 16 || len(id.ClientVersion()) > 64 {
+		t.Errorf("kept a name of %d bytes, and an agent of %d", len(id.Connection.Name()), len(id.ClientVersion()))
+	}
+}
+
 func TestCommandList(t *testing.T) {
 	c := newChat(t)
 	op := c.sshOp("op")
