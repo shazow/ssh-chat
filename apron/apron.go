@@ -56,6 +56,9 @@ const (
 // errDisconnected is the error of a member's connection once it is closed.
 var errDisconnected = protocol.Denied("Disconnected from the chat")
 
+// errFellBehind is the error of a member's connection closed by consume.
+var errFellBehind = protocol.Denied("Disconnected for falling too far behind the chat")
+
 // Config of a Gateway.
 type Config struct {
 	Host    *sshchat.Host
@@ -590,10 +593,12 @@ func (g *Gateway) flushOthers(ctx context.Context, except *message.User) {
 // consume delivers what the room sends a member until it is closed. It
 // queues each message right away so the room never waits on deliver, as
 // deliver takes g.mu and the holder of g.mu may be waiting on the room. A
-// member too far behind is closed at once, even while deliver waits.
+// member half way to maxQueued behind is told, once until deliver takes the
+// queue, and one too far behind is closed at once, even while deliver waits.
 func (g *Gateway) consume(c *server.Conn, user *message.User) {
 	var mu sync.Mutex
 	var queue []message.Message
+	var warned bool
 	ready := make(chan struct{}, 1)
 	closed := make(chan struct{})
 	go func() {
@@ -602,11 +607,16 @@ func (g *Gateway) consume(c *server.Conn, user *message.User) {
 			if len(queue) >= maxQueued {
 				mu.Unlock()
 				user.Close()
-				c.CloseWithError(errDisconnected)
+				c.CloseWithError(errFellBehind)
 				return
 			}
 			queue = append(queue, m)
+			warn := !warned && len(queue) > maxQueued/2
+			warned = warned || warn
 			mu.Unlock()
+			if warn {
+				c.Notify(protocol.Notice(g.roomID, "You are falling behind the chat: messages may arrive late."))
+			}
 			select {
 			case ready <- struct{}{}:
 			default:
@@ -623,7 +633,7 @@ func (g *Gateway) consume(c *server.Conn, user *message.User) {
 		}
 		mu.Lock()
 		next := queue
-		queue = nil
+		queue, warned = nil, false
 		mu.Unlock()
 		for _, m := range next {
 			select {
