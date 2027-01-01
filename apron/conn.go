@@ -23,9 +23,9 @@ func (ac *apronConn) isLinkedUser() bool {
 	return r.UserID != ""
 }
 
-// at returns "@host" for a linked server's user and for the link itself, or
-// "" for anyone else.
-func (ac *apronConn) at() string {
+// atHost returns "@host" for a linked server's user and for the link
+// itself, or "" for anyone else.
+func (ac *apronConn) atHost() string {
 	if r, ok := remote.Of(ac.linked.Ext); ok {
 		return "@" + remote.IDHost(r.Server)
 	}
