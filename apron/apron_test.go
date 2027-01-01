@@ -381,12 +381,48 @@ func TestOpsAndPolicy(t *testing.T) {
 	if _, err := banned.Auth(within(t), guest("ada")); !errors.Is(err, protocol.ErrDenied) {
 		t.Fatalf("banned client signed in: %v", err)
 	}
+
+	// The allowlist lets in only SSH users.
+	c.auth.SetAllowlistMode(true)
+	if _, err := aprontest.Connect(t, c.gateway.server).Auth(within(t), guest("ada")); !errors.Is(err, protocol.ErrDenied) {
+		t.Fatalf("allowlist: %v", err)
+	}
 }
 
-// Guests may sign in from one address only so often, as each sign-in
-// announces a join.
-func TestSignInsLimited(t *testing.T) {
+// One address may have only so many connections open at once, and guests
+// may sign in from it only so often, as each sign-in announces a join.
+func TestAddressLimited(t *testing.T) {
 	c := newChat(t)
+	var clients []*aprontest.Client
+	for range maxAddrConnections + 1 {
+		client, err := aprontest.Dial(within(t), c.wsURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clients = append(clients, client)
+	}
+	f, err := clients[maxAddrConnections].Expect(within(t), func(f aprontest.Frame) bool { return f.Error != nil && f.ID == "" })
+	if err != nil || !errors.Is(f.Error, protocol.ErrRetryAfter) {
+		t.Fatalf("a connection past the limit: %v %v", f.Error, err)
+	}
+	// Closed connections no longer count.
+	for _, client := range clients {
+		client.Close()
+	}
+	for ctx := within(t); ; {
+		c.gateway.mu.Lock()
+		n := len(c.gateway.conns)
+		c.gateway.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("closed connections still counted: %d", n)
+		case <-time.After(time.Millisecond):
+		}
+	}
+
 	for i := range maxSignIns + 1 {
 		client, err := aprontest.Dial(within(t), c.wsURL)
 		if err != nil {
@@ -408,50 +444,6 @@ func TestSignInsLimited(t *testing.T) {
 		if i == maxSignIns && !errors.Is(err, protocol.ErrRetryAfter) {
 			t.Fatalf("a sign-in past the limit from the same /64: %v", err)
 		}
-	}
-}
-
-// One address may have only so many connections open at once.
-func TestConnectionsLimited(t *testing.T) {
-	c := newChat(t)
-	var clients []*aprontest.Client
-	for range maxAddrConnections + 1 {
-		client, err := aprontest.Dial(within(t), c.wsURL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		clients = append(clients, client)
-	}
-	f, err := clients[maxAddrConnections].Expect(within(t), func(f aprontest.Frame) bool { return f.Error != nil && f.ID == "" })
-	if err != nil || !errors.Is(f.Error, protocol.ErrRetryAfter) {
-		t.Fatalf("a connection past the limit: %v %v", f.Error, err)
-	}
-
-	// Closed connections no longer count.
-	for _, client := range clients {
-		client.Close()
-	}
-	ctx := within(t)
-	for {
-		c.gateway.mu.Lock()
-		n := len(c.gateway.conns)
-		c.gateway.mu.Unlock()
-		if n == 0 {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("closed connections still counted: %d", n)
-		case <-time.After(time.Millisecond):
-		}
-	}
-}
-
-func TestAllowlistKeepsApronOut(t *testing.T) {
-	c := newChat(t)
-	c.auth.SetAllowlistMode(true)
-	if _, err := aprontest.Connect(t, c.gateway.server).Auth(within(t), guest("ada")); !errors.Is(err, protocol.ErrDenied) {
-		t.Fatalf("allowlist: %v", err)
 	}
 }
 
@@ -808,13 +800,15 @@ func TestMessagesArriveInLogOrder(t *testing.T) {
 	}
 }
 
-// A guest who cannot join gets an error, and nothing else, and can try
-// again.
-func TestFailedJoinLeavesTheConnectionOpen(t *testing.T) {
+// A guest whose name is taken gets a guest name, and another if that is
+// taken too. One who cannot join gets an error, and nothing else, and can
+// try again.
+func TestNameTaken(t *testing.T) {
 	c := newChat(t)
 	c.host.SetMotd("welcome")
 	c.ssh("ada")
 	c.ssh("Guest1")
+	c.ssh("Guest2")
 
 	ada := aprontest.Connect(t, c.gateway.server)
 	if _, err := ada.Auth(within(t), guest("ada")); !errors.Is(err, protocol.ErrDenied) {
@@ -829,38 +823,12 @@ func TestFailedJoinLeavesTheConnectionOpen(t *testing.T) {
 	if pending := ada.Pending(); len(pending) != 0 {
 		t.Fatalf("frames of a failed sign-in: %s", pending[0].Raw)
 	}
-	if _, err := ada.Auth(within(t), guest("ada_too")); err != nil {
-		t.Fatalf("a second auth: %v", err)
+	if result, err := ada.Auth(within(t), guest("")); err != nil || result.You.Name != "Guest3" {
+		t.Fatalf("a second auth: %+v %v", result.You, err)
 	}
 	expect(t, ada, said("welcome"))
 	post(t, ada, "made it")
 	expect(t, ada, said("made it"))
-}
-
-// A guest whose guest name is taken gets another.
-func TestGuestNameTaken(t *testing.T) {
-	c := newChat(t)
-	c.ssh("Guest1")
-	if _, you := c.signIn(""); you.Name != "Guest2" {
-		t.Fatalf("signed in as %q", you.Name)
-	}
-}
-
-// Any web page may connect.
-func TestAnyOrigin(t *testing.T) {
-	c := newChat(t)
-	for _, origin := range []string{"", "https://web.apron.chat", "https://other.example"} {
-		header := http.Header{}
-		if origin != "" {
-			header.Set("Origin", origin)
-		}
-		ws, _, err := websocket.Dial(within(t), c.wsURL, &websocket.DialOptions{HTTPHeader: header})
-		if err != nil {
-			t.Errorf("origin %q: %v", origin, err)
-			continue
-		}
-		ws.CloseNow()
-	}
 }
 
 // commandList returns the listed commands, and their names.
@@ -1017,10 +985,23 @@ func TestWriteMentions(t *testing.T) {
 	}
 }
 
-// A browser at the root goes to the link page.
-func TestBrowserGoesToLinkPage(t *testing.T) {
-	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+// Any web page may connect, and a browser at the root goes to the link page.
+func TestHandler(t *testing.T) {
 	c := newChat(t)
+	for _, origin := range []string{"", "https://web.apron.chat", "https://other.example"} {
+		header := http.Header{}
+		if origin != "" {
+			header.Set("Origin", origin)
+		}
+		ws, _, err := websocket.Dial(within(t), c.wsURL, &websocket.DialOptions{HTTPHeader: header})
+		if err != nil {
+			t.Errorf("origin %q: %v", origin, err)
+			continue
+		}
+		ws.CloseNow()
+	}
+
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	web := "http" + strings.TrimPrefix(c.wsURL, "ws")
 	for path, want := range map[string]int{"/": http.StatusFound, "/favicon.ico": http.StatusNotFound} {
 		resp, err := noRedirect.Get(web + strings.TrimPrefix(path, "/"))
