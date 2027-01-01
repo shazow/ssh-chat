@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -250,10 +251,8 @@ func TestHostAllowlistCommand(t *testing.T) {
 				t.Error("no line available")
 			}
 			actual := stripPrompt(scanner.Text())
-			for _, exp := range expected {
-				if exp == actual {
-					return
-				}
+			if slices.Contains(expected, actual) {
+				return
 			}
 			t.Errorf("expected %#v, got %q", expected, actual)
 		}

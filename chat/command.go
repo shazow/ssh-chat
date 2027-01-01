@@ -444,7 +444,7 @@ func InitCommands(c *Commands) {
 			}
 
 			var focused []string
-			for _, name := range strings.Split(ids, " ") {
+			for name := range strings.SplitSeq(ids, " ") {
 				// Only the server gives names with '@', so keep a member's
 				// name as sent.
 				id := strings.TrimPrefix(name, "@")
