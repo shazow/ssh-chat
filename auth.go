@@ -244,7 +244,7 @@ func (a *Auth) LoadAllowlist(loader KeyLoader) error {
 	return a.ReloadAllowlist()
 }
 
-//  LoadAllowlist adds the public keys from a loader saved in a previous call to the allowlist
+// LoadAllowlist adds the public keys from a loader saved in a previous call to the allowlist
 func (a *Auth) ReloadAllowlist() error {
 	a.settingsMu.RLock()
 	defer a.settingsMu.RUnlock()
