@@ -340,7 +340,8 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, ac *apronConn) (*me
 	user := message.NewUser(id)
 	if ac.remoteUser() {
 		// It is sent nothing: its link gets the room.
-		user = message.NewVirtualUser(id, func() { c.CloseWithError(errDisconnected) })
+		user = message.NewVirtualUser(id)
+		user.OnClose = func() { c.CloseWithError(errDisconnected) }
 	}
 	cfg := user.Config()
 	cfg.Theme = nil // Text goes out unrendered.
