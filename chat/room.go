@@ -89,7 +89,9 @@ func (r *Room) SetCommands(commands Commands) {
 }
 
 // Commands returns the room's command handlers.
-func (r *Room) Commands() Commands { return r.commands }
+func (r *Room) Commands() Commands {
+	return r.commands
+}
 
 // Close the room and all the users it contains.
 func (r *Room) Close() {
