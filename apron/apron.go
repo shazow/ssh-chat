@@ -25,8 +25,8 @@ import (
 	"github.com/shazow/ssh-chat/internal/sanitize"
 )
 
-// DefaultRoom is the room_id of the room, unless Config.Room is set.
-const DefaultRoom = "ssh-chat"
+// DefaultRoomID is the room_id of the room, unless Config.RoomID is set.
+const DefaultRoomID = "ssh-chat"
 
 const (
 	// statusAway is the status of a member who is /away.
@@ -58,7 +58,7 @@ type Config struct {
 	Host    *sshchat.Host
 	Auth    *sshchat.Auth
 	Version string // ssh-chat version.
-	Room    string // room_id of the room, or DefaultRoom if empty.
+	RoomID  string // room_id of the room, or DefaultRoomID if empty.
 }
 
 // Gateway is an Apron server for an ssh-chat Host.
@@ -69,7 +69,7 @@ type Gateway struct {
 	server  *server.Server
 	clock   server.Clock
 	ids     server.MessageIDs[msgKey]
-	room    string
+	roomID  string
 
 	// roomCreated is the log_id where the room's history starts, and
 	// roomLogID that of the room's latest record, which has the topic.
@@ -103,12 +103,12 @@ func New(config Config) *Gateway {
 		members: make(map[*message.User]*server.Conn),
 		conns:   make(map[string]int),
 	}
-	g.room = config.Room
-	if g.room == "" {
-		g.room = DefaultRoom
+	g.roomID = config.RoomID
+	if g.roomID == "" {
+		g.roomID = DefaultRoomID
 	}
-	if !protocol.ValidID(g.room) {
-		panic("apron: Config.Room is not a valid room_id: " + g.room)
+	if !protocol.ValidID(g.roomID) {
+		panic("apron: Config.RoomID is not a valid room_id: " + g.roomID)
 	}
 	g.ids.Clock = &g.clock
 	g.roomLogID = g.clock.Next()
@@ -126,7 +126,7 @@ func New(config Config) *Gateway {
 		OnDisconnect: g.disconnected,
 		// Sign-in is as a guest, so any web page may connect.
 		CheckOrigin:    server.AnyOrigin,
-		OnlyRoom:       g.room,
+		OnlyRoom:       g.roomID,
 		Browser:        server.BrowserLink(protocol.LinkPage),
 		MaxConnections: maxConnections,
 	})
@@ -271,7 +271,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, conn *connection) (
 		}
 	}()
 	if motd := g.host.Motd(); motd != "" {
-		c.Notify(protocol.Notice(g.room, plain(motd)))
+		c.Notify(protocol.Notice(g.roomID, plain(motd)))
 	}
 	_, err := g.host.Join(user)
 	if err != nil {
@@ -646,11 +646,11 @@ func (g *Gateway) deliver(c *server.Conn, user *message.User, last *protocol.Log
 	defer g.mu.Unlock()
 	switch m := m.(type) {
 	case *message.SystemMsg:
-		c.Notify(protocol.Notice(g.room, plain(m.Body())))
+		c.Notify(protocol.Notice(g.roomID, plain(m.Body())))
 	case *message.PrivateMsg:
 		from, to := g.userIDLocked(m.From()), g.userIDLocked(m.To())
 		c.Notify(protocol.Message{
-			RoomID: g.room, From: protocol.User{UserID: from, Name: m.From().Name()}, Body: protocol.Body{Text: m.Body()},
+			RoomID: g.roomID, From: protocol.User{UserID: from, Name: m.From().Name()}, Body: protocol.Body{Text: m.Body()},
 			Ext: protocol.Ext{}.With("ssh-chat", map[string]any{"private": true, "to": to}),
 		})
 	case message.PublicMsg, *message.EmoteMsg, *message.AnnounceMsg:

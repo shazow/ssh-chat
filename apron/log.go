@@ -127,7 +127,7 @@ func (g *Gateway) syncLocked() {
 	// Add a membership record of every member when the log has no other
 	// way to tell who is in the room.
 	if (unseen || lost && len(g.log.snapshots) == 0) && len(members) > 0 {
-		snapshot := protocol.Membership{LogID: g.clock.Next(), RoomID: g.room}
+		snapshot := protocol.Membership{LogID: g.clock.Next(), RoomID: g.roomID}
 		for _, member := range members {
 			snapshot.Members = append(snapshot.Members, protocol.Member{User: g.recordedLocked(member.User), Joined: true})
 		}
@@ -196,7 +196,7 @@ func (g *Gateway) classifyLocked(id protocol.LogID, text string, members []*chat
 	if user.UserID == "" {
 		return
 	}
-	g.log.memberships[id] = &protocol.Membership{LogID: id, RoomID: g.room, Members: []protocol.Member{{
+	g.log.memberships[id] = &protocol.Membership{LogID: id, RoomID: g.roomID, Members: []protocol.Member{{
 		User: protocol.User{UserID: user.UserID, Name: user.Name}, Joined: joined,
 	}}}
 }
@@ -205,7 +205,7 @@ func (g *Gateway) classifyLocked(id protocol.LogID, text string, members []*chat
 func (g *Gateway) recordLocked(m message.Message, id protocol.LogID) (protocol.Record, bool) {
 	snapshot := func(from protocol.User, body protocol.Body, ext protocol.Ext) (protocol.Record, bool) {
 		return protocol.Record{LogID: id, Message: &protocol.Message{
-			MessageID: id, LogID: id, RoomID: g.room, From: from, Body: body,
+			MessageID: id, LogID: id, RoomID: g.roomID, From: from, Body: body,
 			ReplyTo: g.log.replyTo[keyOf(m)], Ext: ext,
 		}}, true
 	}

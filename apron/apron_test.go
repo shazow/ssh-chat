@@ -271,7 +271,7 @@ func TestChatBothWays(t *testing.T) {
 	// SSH to Apron, with the sender as a stable user.
 	alice.say("hello from ssh")
 	got := expect(t, ada, said("hello from ssh"))
-	if got.From.Name != "alice" || got.MessageID == 0 || got.RoomID != DefaultRoom {
+	if got.From.Name != "alice" || got.MessageID == 0 || got.RoomID != DefaultRoomID {
 		t.Fatalf("snapshot: %+v", got)
 	}
 	live := got
@@ -457,7 +457,7 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 
 	// The room lists everyone, SSH users too, with their roles and status.
 	list := call[protocol.RoomListResult](t, ada, "room_list", protocol.RoomListParams{Filter: protocol.RoomsJoined, Members: true})
-	if len(list.Joined) != 1 || list.Joined[0].RoomID != DefaultRoom || list.Joined[0].LatestLogID == 0 || list.Joined[0].HistoryLogID.Or(0) == 0 {
+	if len(list.Joined) != 1 || list.Joined[0].RoomID != DefaultRoomID || list.Joined[0].LatestLogID == 0 || list.Joined[0].HistoryLogID.Or(0) == 0 {
 		t.Fatalf("room_list: %+v", list)
 	}
 	users := map[string]protocol.CurrentUser{}
@@ -470,7 +470,7 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	opID := users["op"].UserID
 
 	// History has what was said before ada came, and joins as memberships.
-	page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{RoomID: DefaultRoom})
+	page := call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{RoomID: DefaultRoomID})
 	var texts, joined []string
 	for _, m := range page.Messages {
 		texts = append(texts, m.Body.Text)
@@ -502,7 +502,7 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 
 	// room_leave of another user is /kick, for ops only.
 	c.ssh("bob")
-	kick := protocol.RoomLeaveParams{RoomID: DefaultRoom, UserID: member(t, ada, "bob", true).UserID}
+	kick := protocol.RoomLeaveParams{RoomID: DefaultRoomID, UserID: member(t, ada, "bob", true).UserID}
 	if _, err := ada.Call(within(t), "room_leave", kick); !errors.Is(err, protocol.ErrDenied) {
 		t.Fatalf("a non-op removed someone: %v", err)
 	}
@@ -515,7 +515,7 @@ func TestRoomsHistoryAndStatus(t *testing.T) {
 	// There is one room, which can't be changed or left.
 	for method, p := range map[string]any{
 		"room_set":   map[string]any{"title": "another"},
-		"room_leave": protocol.RoomLeaveParams{RoomID: DefaultRoom},
+		"room_leave": protocol.RoomLeaveParams{RoomID: DefaultRoomID},
 	} {
 		if _, err := ada.Call(within(t), method, p); !errors.Is(err, protocol.ErrDenied) {
 			t.Errorf("%s: %v", method, err)
@@ -534,10 +534,10 @@ func TestRoomList(t *testing.T) {
 	}{
 		{map[string]any{}, 1, 0},
 		{map[string]any{"members": true}, 1, 1},
-		{map[string]any{"room_id": DefaultRoom, "parent_room_id": "elsewhere"}, 1, 0},
-		{map[string]any{"parent_room_id": DefaultRoom, "members": true}, 0, 0},
+		{map[string]any{"room_id": DefaultRoomID, "parent_room_id": "elsewhere"}, 1, 0},
+		{map[string]any{"parent_room_id": DefaultRoomID, "members": true}, 0, 0},
 		{map[string]any{"filter": "not_joined", "members": true}, 0, 0},
-		{map[string]any{"room_id": DefaultRoom, "filter": "not_joined", "members": true}, 0, 0},
+		{map[string]any{"room_id": DefaultRoomID, "filter": "not_joined", "members": true}, 0, 0},
 	} {
 		list := call[protocol.RoomListResult](t, ada, "room_list", tc.params)
 		if len(list.Joined) != tc.joined || len(list.NotJoined) != 0 || len(list.Users) != tc.users {
