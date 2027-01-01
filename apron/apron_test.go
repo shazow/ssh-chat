@@ -307,12 +307,6 @@ func TestCommandsAndPrivateMessages(t *testing.T) {
 		t.Fatalf("private message: %+v", pm)
 	}
 
-	// Too much input is refused, as over SSH.
-	long := strings.Repeat("x", sshchat.MaxInputLength+1)
-	if _, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: long}}); !errors.Is(err, protocol.ErrTooLarge) {
-		t.Fatalf("long line: %v", err)
-	}
-
 	// Unknown commands fail as ssh-chat says.
 	run(t, ada, "/nope")
 	expect(t, ada, said("Err:"))
@@ -1087,82 +1081,53 @@ func TestControlCharactersRefused(t *testing.T) {
 	}
 }
 
-// Each member may post three lines in three seconds, as over SSH.
+// Each member may post three lines in three seconds, as over SSH. A message
+// of several lines is posted whole or refused, and each line counts.
 func TestRateLimited(t *testing.T) {
 	c := newChat(t)
-	ada, _ := c.signIn("ada")
-	post(t, ada, "one")
-	post(t, ada, "two")
-	post(t, ada, "three")
-	_, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: "four"}})
-	if !errors.Is(err, protocol.ErrRetryAfter) {
-		t.Fatalf("over the limit: %v, want retry_after", err)
-	}
-	if delay, _, _ := protocol.RetryDelay(err); delay != 3*time.Second {
-		t.Errorf("retry_after: %s (%v), want 3s", delay, err)
-	}
-}
-
-// A change of name or status counts against the rate limit.
-func TestMeRateLimited(t *testing.T) {
-	c := newChat(t)
-	ada, _ := c.signIn("ada")
-	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada2")}); err != nil {
-		t.Fatalf("rename: %v", err)
-	}
-	if _, err := ada.Me(within(t), protocol.MeParams{Status: protocol.To(statusAway)}); err != nil {
-		t.Fatalf("away: %v", err)
-	}
-	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada2"), Status: protocol.To(statusAway)}); err != nil {
-		t.Fatalf("no change: %v", err)
-	}
-	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada3")}); err != nil {
-		t.Fatalf("rename: %v", err)
-	}
-	if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada4")}); !errors.Is(err, protocol.ErrRetryAfter) {
-		t.Fatalf("a fourth change at a rate of three: %v", err)
-	}
-}
-
-// Asking for the name a member has is no change, though they have a symbol.
-func TestMeSameNameWithSymbol(t *testing.T) {
-	c := newChat(t)
 	op := c.sshOp("op")
-	ada, _ := c.signIn("ada")
-	op.say("/rename ada ada *")
-	expect(t, ada, said("Assigned symbol"))
-	for range 4 {
-		if _, err := ada.Me(within(t), protocol.MeParams{Name: protocol.To("ada")}); err != nil {
-			t.Fatalf("no change: %v", err)
-		}
-	}
-}
-
-// A message of several lines is posted whole or refused, and each line
-// counts against the rate limit.
-func TestMessagePostedWholeOrRefused(t *testing.T) {
-	c := newChat(t)
 	ada, you := c.signIn("ada")
-	bob := c.ssh("bob")
 	long := strings.Repeat("x", sshchat.MaxInputLength+1)
 	if _, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: "first\n" + long}}); !errors.Is(err, protocol.ErrTooLarge) {
 		t.Fatalf("a message with a line too long: %v", err)
 	}
 	post(t, ada, "one\ntwo\nthree")
-	for _, line := range []string{"one", "two", "three"} {
-		bob.expect(line)
+	op.expect("ada: three")
+	_, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: "four"}})
+	if !errors.Is(err, protocol.ErrRetryAfter) {
+		t.Fatalf("a fourth line at a rate of three: %v, want retry_after", err)
 	}
-	if _, err := ada.Post(within(t), protocol.MessageParams{Body: protocol.Body{Text: "four\nfive"}}); !errors.Is(err, protocol.ErrRetryAfter) {
-		t.Fatalf("five lines at a rate of three: %v", err)
+	if delay, _, _ := protocol.RetryDelay(err); delay != 3*time.Second {
+		t.Errorf("retry_after: %s (%v), want 3s", delay, err)
 	}
 	var texts []string
-	for _, m := range call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{RoomID: DefaultRoom}).Messages {
+	for _, m := range call[protocol.HistoryResult](t, ada, "history", protocol.HistoryParams{}).Messages {
 		if m.From.UserID == you.UserID {
 			texts = append(texts, m.Body.Text)
 		}
 	}
-	if strings.Join(texts, ",") != "one,two,three" {
+	if !slices.Equal(texts, []string{"one", "two", "three"}) {
 		t.Fatalf("ada's messages in history: %q", texts)
+	}
+
+	// Each change of name or status counts too, but asking for what a member
+	// has is no change, though they have a symbol.
+	bea, _ := c.signIn("bea")
+	op.say("/rename bea bea *")
+	expect(t, bea, said("Assigned symbol"))
+	for _, p := range []protocol.MeParams{
+		{Name: protocol.To("bea")},
+		{Name: protocol.To("bea2")},
+		{Status: protocol.To(statusAway)},
+		{Name: protocol.To("bea2"), Status: protocol.To(statusAway)},
+		{Name: protocol.To("bea3")},
+	} {
+		if _, err := bea.Me(within(t), p); err != nil {
+			t.Fatalf("me %+v: %v", p, err)
+		}
+	}
+	if _, err := bea.Me(within(t), protocol.MeParams{Name: protocol.To("bea4")}); !errors.Is(err, protocol.ErrRetryAfter) {
+		t.Fatalf("a fourth change at a rate of three: %v", err)
 	}
 }
 
