@@ -735,8 +735,9 @@ func TestMessageReachesOthersBeforeItsResult(t *testing.T) {
 	}
 }
 
-// The room never waits for the gateway, which may be waiting for the room,
-// and a member that falls too far behind is closed, as a slow SSH user is.
+// The room never waits for the gateway, which may be waiting for the room.
+// A member half way to falling too far behind is told, and one that falls
+// too far behind is closed, as a slow SSH user is.
 func TestFallingBehindCloses(t *testing.T) {
 	c := newChat(t)
 	c.ssh("alice")
@@ -760,6 +761,11 @@ func TestFallingBehindCloses(t *testing.T) {
 	}
 	for i := range maxQueued + 100 {
 		c.host.HandleMsg(message.NewPublicMsg(fmt.Sprintf("more %d", i), alice.User))
+	}
+	expect(t, ada, said("falling behind"))
+	f, err := ada.Expect(within(t), func(f aprontest.Frame) bool { return f.Error != nil && f.ID == "" && f.Method == "" })
+	if err != nil || !strings.Contains(f.Error.Message, "behind") {
+		t.Fatalf("closed with %v, %v; want that it fell behind", f.Error, err)
 	}
 	if _, err := ada.Expect(within(t), func(aprontest.Frame) bool { return false }); !errors.Is(err, protocol.ErrClosed) {
 		t.Fatalf("the connection stayed open: %v", err)
