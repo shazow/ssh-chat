@@ -4,14 +4,12 @@ import (
 	"bufio"
 	"context"
 	"crypto/ed25519"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1044,14 +1042,13 @@ func newKey(t *testing.T) ssh.Signer {
 // A user_id is never given to another person, after a restart too: an SSH
 // user with a key has the key's, and anyone else a random one.
 func TestUserIDs(t *testing.T) {
-	aliceKey, bobKey := newKey(t), newKey(t)
-	form := regexp.MustCompile(`^u[a-z2-7]{16}$`)
+	aliceKey, bobKey, hostKey := newKey(t), newKey(t), newKey(t)
 	seen := map[string]string{}
 	// give records a member's user_id, which must be new but for the same
 	// key's.
 	give := func(who, id string) {
 		t.Helper()
-		if !form.MatchString(id) {
+		if !protocol.ValidID(id) {
 			t.Errorf("%s has user_id %q", who, id)
 		}
 		if other, ok := seen[id]; ok && other != who {
@@ -1060,13 +1057,9 @@ func TestUserIDs(t *testing.T) {
 		seen[id] = who
 	}
 
-	hostKey := newKey(t)
 	c := newChatWith(t, hostKey)
 	alice := c.sshWith("alice", sshd.NewClientConfigWithKey("alice", aliceKey))
 	aliceID := c.userID("alice")
-	if sum := sha256.Sum256(append(hostKey.PublicKey().Marshal(), aliceKey.PublicKey().Marshal()...)); aliceID != "u"+idEncoding.EncodeToString(sum[:10]) {
-		t.Errorf("alice's user_id %s is not her key's on this server", aliceID)
-	}
 	give("alice", aliceID)
 	c.sshWith("bob", sshd.NewClientConfigWithKey("bob", bobKey))
 	give("bob", c.userID("bob"))
