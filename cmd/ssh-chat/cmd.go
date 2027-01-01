@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"fmt"
-	"io/ioutil"
 	"net/http"
 	"os"
 	"os/signal"
@@ -178,7 +177,7 @@ func main() {
 
 	if options.Motd != "" {
 		host.GetMOTD = func() (string, error) {
-			motd, err := ioutil.ReadFile(options.Motd)
+			motd, err := os.ReadFile(options.Motd)
 			if err != nil {
 				return "", err
 			}
