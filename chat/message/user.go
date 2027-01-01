@@ -65,8 +65,8 @@ func NewVirtualUser(identity Identifier) *User {
 	return u
 }
 
-// Virtual reports whether the user was made by NewVirtualUser.
-func (u *User) Virtual() bool {
+// IsVirtual returns whether the user was made by NewVirtualUser.
+func (u *User) IsVirtual() bool {
 	return u.msg == nil
 }
 
@@ -279,7 +279,7 @@ func (u *User) HandleMsg(m Message) error {
 
 // Add message to consume by user
 func (u *User) Send(m Message) error {
-	if u.Virtual() {
+	if u.IsVirtual() {
 		return nil
 	}
 	select {

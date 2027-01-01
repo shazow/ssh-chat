@@ -370,7 +370,7 @@ func (g *Gateway) admit(ctx context.Context, c *server.Conn, ac *apronConn) (*me
 	// auth. Once joined, closing the user closes the connection.
 	joined := make(chan bool, 1)
 	delivered := make(chan struct{})
-	if user.Virtual() {
+	if user.IsVirtual() {
 		close(delivered)
 	} else {
 		go func() {
@@ -413,7 +413,7 @@ func (g *Gateway) linkUsers(at string) int {
 	defer g.mu.Unlock()
 	n := 0
 	for user, c := range g.apronConns {
-		if s, _ := c.Data().(*session); user.Virtual() && s.at == at {
+		if s, _ := c.Data().(*session); user.IsVirtual() && s.at == at {
 			n++
 		}
 	}
@@ -764,7 +764,7 @@ func (b *barrier) To() *message.User { return b.to }
 // ordered. Once a barrier sent the same way arrives, the others most likely
 // have too, and settle waits settleGrace for any stragglers.
 func (g *Gateway) settle(ctx context.Context, user *message.User) error {
-	if user.Virtual() {
+	if user.IsVirtual() {
 		return nil
 	}
 	b := &barrier{to: user, done: make(chan struct{})}
@@ -785,7 +785,7 @@ func (g *Gateway) settle(ctx context.Context, user *message.User) error {
 
 // flush waits until what the room has sent a member so far is delivered.
 func (g *Gateway) flush(ctx context.Context, user *message.User) error {
-	if user.Virtual() {
+	if user.IsVirtual() {
 		return nil
 	}
 	b := &barrier{done: make(chan struct{})}
@@ -810,7 +810,7 @@ func (g *Gateway) flushOthers(ctx context.Context, except *message.User) {
 	g.mu.Lock()
 	others := make(map[*message.User]*server.Conn, len(g.apronConns))
 	for user, conn := range g.apronConns {
-		if user != except && !user.Virtual() {
+		if user != except && !user.IsVirtual() {
 			others[user] = conn
 		}
 	}

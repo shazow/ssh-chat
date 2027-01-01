@@ -347,9 +347,9 @@ func (h *Host) GetUser(name string) (*message.User, bool) {
 	return m.User, true
 }
 
-// linked reports whether a user is a linked server's (name@host), or the
+// isLinked returns whether a user is a linked server's (name@host), or the
 // link itself (@host): only the server gives an ID with '@'.
-func linked(u *message.User) bool {
+func isLinked(u *message.User) bool {
 	return strings.Contains(u.ID(), "@")
 }
 
@@ -357,7 +357,7 @@ func linked(u *message.User) bool {
 // override any existing commands.
 func (h *Host) InitCommands(c *chat.Commands) {
 	sendPM := func(room *chat.Room, msg string, from *message.User, target *message.User) error {
-		if linked(target) {
+		if isLinked(target) {
 			// Users of linked servers only receive the room.
 			return fmt.Errorf("%s is on another server", target.Name())
 		}
@@ -521,7 +521,7 @@ func (h *Host) InitCommands(c *chat.Commands) {
 				return errors.New("user not found")
 			}
 
-			if linked(target) {
+			if isLinked(target) {
 				return fmt.Errorf("%s is on another server", target.Name())
 			}
 
@@ -681,7 +681,7 @@ func (h *Host) InitCommands(c *chat.Commands) {
 			if !ok {
 				return errors.New("user not found")
 			}
-			if linked(member.User) {
+			if isLinked(member.User) {
 				return fmt.Errorf("%s is on another server", member.Name())
 			}
 
