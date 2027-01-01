@@ -243,8 +243,9 @@ func (g *Gateway) Auth(ctx context.Context, c *server.Conn, p protocol.AuthParam
 	if p.Agent != "" {
 		client += " " + p.Agent
 	}
-	ac := &apronConn{conn: c, name: p.Name, client: client}
-	if err := g.auth.CheckBans(ac.RemoteAddr(), nil, sanitize.Data(client, 64)); err != nil {
+	client = sanitize.Data(client, 64)
+	ac := &apronConn{conn: c, name: sanitize.Name(p.Name), client: client}
+	if err := g.auth.CheckBans(ac.RemoteAddr(), nil, client); err != nil {
 		return protocol.Denied("You are banned from this server")
 	}
 	if err := g.checkSignIn(c.RemoteAddr()); err != nil {
