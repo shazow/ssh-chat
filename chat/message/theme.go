@@ -129,14 +129,16 @@ func (theme Theme) ID() string {
 	return theme.id
 }
 
+func (theme Theme) displayName(u *User) string {
+	if theme.useID {
+		return u.ID()
+	}
+	return u.Name()
+}
+
 // Colorize name string given some index
 func (theme Theme) ColorName(u *User) string {
-	var name string
-	if theme.useID {
-		name = u.ID()
-	} else {
-		name = u.Name()
-	}
+	name := theme.displayName(u)
 	if theme.names == nil {
 		return name
 	}
